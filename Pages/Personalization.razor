@@ -42,6 +42,7 @@
             <div class="pers-tabs">
                 <button class="pers-tab-btn @(currentTab == "personalization" ? "active" : "")" @onclick='() => SwitchTab("personalization")'>Preferences</button>
                 <button class="pers-tab-btn @(currentTab == "notifications" ? "active" : "")" @onclick='() => SwitchTab("notifications")'>Alerts & Push</button>
+                <button class="pers-tab-btn @(currentTab == "perks" ? "active" : "")" @onclick='() => SwitchTab("perks")'>⚡ Edge AI & Perks</button>
             </div>
 
             @if (currentTab == "personalization")
@@ -149,6 +150,70 @@
                     <div id="weather-push-status" style="text-align: center; font-size: 0.85rem; color: #98989d; margin-top: 12px; line-height: 1.4;"></div>
                 </div>
             }
+            else if (currentTab == "perks")
+            {
+                <div class="pers-group" style="background: linear-gradient(135deg, rgba(57, 255, 20, 0.08) 0%, rgba(10, 132, 255, 0.08) 100%); border: 1px solid rgba(57, 255, 20, 0.25);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                        <span class="pers-label" style="color: #39FF14; margin: 0;">Inference Quota & Perks</span>
+                        <span style="background: rgba(57, 255, 20, 0.2); border: 1px solid rgba(57, 255, 20, 0.4); color: #39FF14; font-size: 0.7rem; font-weight: 800; padding: 3px 8px; border-radius: 6px; text-transform: uppercase;">@(_userTier) Account</span>
+                    </div>
+                    
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px;">
+                        <div style="background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 12px; text-align: center;">
+                            <div style="font-size: 0.75rem; color: #98989d; text-transform: uppercase; font-weight: 700;">Tokens Remaining</div>
+                            <div style="font-size: 1.8rem; font-weight: 900; color: #39FF14; margin-top: 2px;">@(_tokensRemaining.ToString("N0"))</div>
+                            <div style="font-size: 0.65rem; color: #98989d;">of @(_dailyTokenLimit.ToString("N0")) daily quota</div>
+                        </div>
+                        <div style="background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 12px; text-align: center;">
+                            <div style="font-size: 0.75rem; color: #98989d; text-transform: uppercase; font-weight: 700;">Storm Points</div>
+                            <div style="font-size: 1.8rem; font-weight: 900; color: #0a84ff; margin-top: 2px;">@(_stormPoints.ToString("N0"))</div>
+                            <div style="font-size: 0.65rem; color: #98989d;">Lifetime balance</div>
+                        </div>
+                    </div>
+
+                    <!-- Quota Progress Bar -->
+                    <div style="margin-bottom: 16px;">
+                        <div style="display: flex; justify-content: space-between; font-size: 0.75rem; color: #98989d; margin-bottom: 6px; font-weight: 600;">
+                            <span>Daily AI Token Meter</span>
+                            <span>@(_tokenUsagePct)% Used</span>
+                        </div>
+                        <div style="width: 100%; height: 8px; background: rgba(255,255,255,0.1); border-radius: 4px; overflow: hidden;">
+                            <div style="width: @(_tokenUsagePct)%; height: 100%; background: linear-gradient(90deg, #39FF14, #0a84ff); border-radius: 4px; transition: width 0.4s ease;"></div>
+                        </div>
+                    </div>
+
+                    <p style="color: #98989d; font-size: 0.82rem; line-height: 1.4; margin: 0;">
+                        Inference tokens power real-time Workers AI weather summaries, audio forecasts, and severe storm advice.
+                    </p>
+                </div>
+
+                <div class="pers-group">
+                    <label class="pers-label">Workers AI Model Router</label>
+                    <div class="pers-select-wrap">
+                        <select class="pers-select" @bind="_selectedModel">
+                            <option value="@cf/meta/llama-3.1-8b-instruct">Llama 3.1 8B (Standard - 10 tokens/req)</option>
+                            <option value="@cf/mistral/7b-instruct-v0.2">Mistral 7B (Fast - 8 tokens/req)</option>
+                            <option value="@cf/meta/llama-3.3-70b-instruct-fp8">Llama 3.3 70B (Pro Tier - 50 tokens/req)</option>
+                        </select>
+                    </div>
+                    <p class="pers-help">Select the edge model used for generating regional storm summaries.</p>
+                </div>
+
+                <div class="pers-group">
+                    <label class="pers-label">Earn Bonus Storm Points</label>
+                    <div style="display: flex; flex-direction: column; gap: 10px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; background: rgba(0,0,0,0.3); padding: 10px 14px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.06);">
+                            <div>
+                                <div style="font-size: 0.9rem; font-weight: 700;">Daily Login Streak</div>
+                                <div style="font-size: 0.75rem; color: #98989d;">Log in daily to claim bonus tokens</div>
+                            </div>
+                            <button @onclick="ClaimDailyBonus" disabled="@_claimedToday" class="pers-toggle-btn active" style="font-size: 0.75rem; padding: 6px 12px; flex: none;">
+                                @(_claimedToday ? "Claimed" : "+50 Pts")
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            }
         </div>
     }
 </div>
@@ -169,6 +234,26 @@
     private bool _loadingNotification = true;
     private string? _notificationError;
     private NotificationModel? _notification;
+
+    // Perks & Edge AI Metering State
+    private string _userTier = "Free";
+    private int _tokensRemaining = 840;
+    private int _dailyTokenLimit = 1000;
+    private int _stormPoints = 350;
+    private int _tokenUsagePct => (int)Math.Min(100, Math.Max(0, ((double)(_dailyTokenLimit - _tokensRemaining) / _dailyTokenLimit) * 100));
+    private string _selectedModel = "@cf/meta/llama-3.1-8b-instruct";
+    private bool _claimedToday = false;
+
+    private void ClaimDailyBonus()
+    {
+        if (!_claimedToday)
+        {
+            _stormPoints += 50;
+            _tokensRemaining = Math.Min(_dailyTokenLimit, _tokensRemaining + 150);
+            _claimedToday = true;
+            StateHasChanged();
+        }
+    }
 
     protected override void OnInitialized()
     {

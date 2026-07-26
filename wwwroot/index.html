@@ -277,7 +277,7 @@
           var btn = document.getElementById("waz-personalization-gate-btn");
           var label = document.getElementById("waz-personalization-gate-label");
           if (session && session.sub) {
-            if (label) label.textContent = "ACCOUNT: " + session.email + " (" + (session.tier || "FREE").toUpperCase() + ")";
+            if (label) label.textContent = "ACCOUNT: " + session.email + " (" + (session.tier || "FREE").toUpperCase() + ") · ⚡ " + (session.tokens_remaining || 840) + " PTS";
             if (btn) {
               btn.style.borderColor = "rgba(57,255,20,0.4)";
               btn.style.background = "rgba(57,255,20,0.1)";
