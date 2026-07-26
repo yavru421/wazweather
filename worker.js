@@ -530,14 +530,14 @@ async function runChecks(env) {
 
   const NWS_COOLDOWNS = {
     'Tornado Warning':              6 * 60 * 60 * 1000, // 6 hours
-    'Tornado Watch':                15 * 60 * 1000,
+    'Tornado Watch':                2 * 60 * 60 * 1000, // 2 hours
     'Severe Thunderstorm Warning':  6 * 60 * 60 * 1000, // 6 hours
-    'Severe Thunderstorm Watch':    15 * 60 * 1000,
+    'Severe Thunderstorm Watch':    2 * 60 * 60 * 1000, // 2 hours
     'Flash Flood Warning':          6 * 60 * 60 * 1000, // 6 hours
-    'Flash Flood Watch':            15 * 60 * 1000,
+    'Flash Flood Watch':            2 * 60 * 60 * 1000, // 2 hours
     'Winter Storm Warning':         6 * 60 * 60 * 1000, // 6 hours
-    'Winter Storm Watch':           60 * 60 * 1000,
-    'Special Weather Statement':    15 * 60 * 1000,
+    'Winter Storm Watch':           2 * 60 * 60 * 1000, // 2 hours
+    'Special Weather Statement':    2 * 60 * 60 * 1000, // 2 hours
     'Heat Advisory':                6 * 60 * 60 * 1000, // 6 hours
     'Excessive Heat Warning':       6 * 60 * 60 * 1000, // 6 hours
   };
@@ -599,7 +599,7 @@ async function runChecks(env) {
     if (!state.rain_history) state.rain_history = [];
     state.rain_history = pushHistory(state.rain_history, current.precipitation);
 
-    const RAIN_COOLDOWN = 15 * 60 * 1000;
+    const RAIN_COOLDOWN = 60 * 60 * 1000;
     if (isRaining && !state.is_raining && (now - (state.last_rain_start || 0)) > RAIN_COOLDOWN) {
       const raw = `Rain just started at Lake Wazeecha. Current: ${current.precipitation} inches in last 15 min.`;
       const body = await generateAlert(env, raw);
@@ -615,7 +615,7 @@ async function runChecks(env) {
 
     // 4. Thunderstorms
     const isThunderstorm = current.weather_code >= 95;
-    const THUNDERSTORM_COOLDOWN = 30 * 60 * 1000;
+    const THUNDERSTORM_COOLDOWN = 60 * 60 * 1000;
     if (isThunderstorm && !state.is_thunderstorm) {
       const raw = `Severe thunderstorms detected at Lake Wazeecha. Secure the site.`;
       const body = await generateAlert(env, raw);
@@ -640,8 +640,6 @@ async function runChecks(env) {
     let windThreshold = null;
     if (wind >= 50 && highestGust < 50) windThreshold = 50;
     else if (wind >= 35 && highestGust < 35) windThreshold = 35;
-    else if (wind >= 25 && highestGust < 25) windThreshold = 25;
-    else if (wind >= 15 && highestGust < 15) windThreshold = 15;
 
     if (windThreshold && isEscalating(state.wind_history, wind)) {
       const raw = `Wind gusts hitting ${wind}mph at Lake Wazeecha and escalating.`;
