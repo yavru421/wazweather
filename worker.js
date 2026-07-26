@@ -64,14 +64,34 @@ async function readState(env) {
     const row = await env.waz_analytics.prepare('SELECT val FROM cron_state WHERE key = ?').bind('state').first();
     return row ? JSON.parse(row.val) : {};
   } catch (e) {
-    return {};
+    console.error('[cron] readState error, initializing cron_state table:', e.message);
+    try {
+      await env.waz_analytics.prepare('CREATE TABLE IF NOT EXISTS cron_state (key TEXT PRIMARY KEY, val TEXT)').run();
+      const row = await env.waz_analytics.prepare('SELECT val FROM cron_state WHERE key = ?').bind('state').first();
+      return row ? JSON.parse(row.val) : {};
+    } catch (err) {
+      console.error('[cron] readState failed fallback:', err.message);
+      return {};
+    }
   }
 }
 
 async function writeState(env, s) {
-  await env.waz_analytics.prepare('INSERT OR REPLACE INTO cron_state (key, val) VALUES (?, ?)')
-    .bind('state', JSON.stringify(s))
-    .run();
+  try {
+    await env.waz_analytics.prepare('INSERT OR REPLACE INTO cron_state (key, val) VALUES (?, ?)')
+      .bind('state', JSON.stringify(s))
+      .run();
+  } catch (e) {
+    console.error('[cron] writeState error:', e.message);
+    try {
+      await env.waz_analytics.prepare('CREATE TABLE IF NOT EXISTS cron_state (key TEXT PRIMARY KEY, val TEXT)').run();
+      await env.waz_analytics.prepare('INSERT OR REPLACE INTO cron_state (key, val) VALUES (?, ?)')
+        .bind('state', JSON.stringify(s))
+        .run();
+    } catch (err) {
+      console.error('[cron] writeState fatal:', err.message);
+    }
+  }
 }
 
 async function generateAlert(env, context) {
