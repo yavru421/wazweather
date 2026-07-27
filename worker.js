@@ -208,9 +208,11 @@ export class StormDO {
       this.sockets.add(server);
 
       // Send initial live state on connect
+      const zipKey = url.searchParams.get("zip") || "54494";
       const stateData = (await this.state.storage.get("storm_state")) || {
+        zip: zipKey,
         alert: null,
-        briefing: "Monitoring live atmospheric conditions for Wood County & Lake Wazeecha.",
+        briefing: `Monitoring live atmospheric conditions for area ${zipKey} & Lake Wazeecha region.`,
         updated_at: new Date().toISOString()
       };
       server.send(JSON.stringify(stateData));
@@ -219,9 +221,11 @@ export class StormDO {
 
     // HTTP GET endpoint to retrieve cached state instantly (<5ms)
     if (request.method === "GET") {
+      const zipKey = url.searchParams.get("zip") || "54494";
       const cached = (await this.state.storage.get("storm_state")) || {
+        zip: zipKey,
         alert: null,
-        briefing: "Live radar and satellite feeds normal across Lake Wazeecha region.",
+        briefing: `Live radar and satellite feeds normal for area ${zipKey}.`,
         updated_at: new Date().toISOString()
       };
       return new Response(JSON.stringify(cached), {
@@ -234,6 +238,7 @@ export class StormDO {
       try {
         const payload = await request.json();
         const now = new Date().toISOString();
+        const zipKey = payload.zip || url.searchParams.get("zip") || "54494";
         let briefing = payload.briefing;
 
         // If severe alert present and no pre-generated briefing, generate with Workers AI
@@ -241,20 +246,21 @@ export class StormDO {
           try {
             const aiResp = await this.env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
               messages: [
-                { role: "system", content: "You write urgent 1-sentence severe weather field advisories for Lake Wazeecha contractors and residents." },
-                { role: "user", content: `Summarize this severe weather alert into one punchy action sentence: ${payload.alert.event} - ${payload.alert.headline}` }
+                { role: "system", content: `You write urgent 1-sentence severe weather field advisories for postal area ${zipKey}.` },
+                { role: "user", content: `Summarize this severe weather alert into one punchy action sentence for location ${zipKey}: ${payload.alert.event} - ${payload.alert.headline}` }
               ],
               max_tokens: 60
             });
             briefing = aiResp?.response?.trim() || payload.alert.headline;
           } catch (e) {
-            briefing = payload.alert.headline || "Severe weather alert active for Wood County.";
+            briefing = payload.alert.headline || `Severe weather alert active for area ${zipKey}.`;
           }
         }
 
         const newState = {
+          zip: zipKey,
           alert: payload.alert || null,
-          briefing: briefing || "Live conditions stable across Wood County.",
+          briefing: briefing || `Live conditions stable across area ${zipKey}.`,
           updated_at: now
         };
 
@@ -293,11 +299,15 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
-    // Route /api/storm-do requests straight to the StormDO Durable Object
+    // Route /api/storm-do requests straight to location/user specific StormDO Durable Object
     if (url.pathname === '/api/storm-do' || url.pathname === '/api/storm-do/ws') {
       if (env.STORM_DO) {
-        const id = env.STORM_DO.idFromName('wood-county-primary');
-        const stub = env.STORM_DO.get(id);
+        const zipParam = url.searchParams.get('zip');
+        const userParam = url.searchParams.get('user');
+        const cfZip = request.cf?.postalCode;
+        const locationKey = zipParam || userParam || cfZip || '54494';
+        const doId = env.STORM_DO.idFromName(`storm-loc-${locationKey}`);
+        const stub = env.STORM_DO.get(doId);
         return stub.fetch(request);
       }
     }

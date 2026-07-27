@@ -768,29 +768,51 @@
     }
   }
 
+  function getActiveZip() {
+    try {
+      var raw = localStorage.getItem('waz_user_prefs');
+      if (raw) {
+        var p = JSON.parse(raw);
+        if (p && (p.default_zip || p.zip)) return (p.default_zip || p.zip).trim();
+      }
+    } catch(e) {}
+    return '54494';
+  }
+
   function fetchStormDO() {
-    fetch('/api/storm-do')
+    var zip = getActiveZip();
+    fetch('/api/storm-do?zip=' + encodeURIComponent(zip))
       .then(function(r) { return r.json(); })
       .then(function(d) { updateStormDOUI(d); })
       .catch(function(e) { console.warn('[StormDO] Fetch error:', e); });
   }
 
+  var currentStormWS = null;
   function initStormWebSocket() {
     try {
+      var zip = getActiveZip();
       var protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      var wsUrl = protocol + '//' + window.location.host + '/api/storm-do/ws';
-      var ws = new WebSocket(wsUrl);
-      ws.onmessage = function(ev) {
+      var wsUrl = protocol + '//' + window.location.host + '/api/storm-do/ws?zip=' + encodeURIComponent(zip);
+      if (currentStormWS) {
+        try { currentStormWS.close(); } catch(e) {}
+      }
+      currentStormWS = new WebSocket(wsUrl);
+      currentStormWS.onmessage = function(ev) {
         try {
           var d = JSON.parse(ev.data);
           updateStormDOUI(d);
         } catch (e) {}
       };
-      ws.onerror = function() { fetchStormDO(); };
+      currentStormWS.onerror = function() { fetchStormDO(); };
     } catch (e) {
       fetchStormDO();
     }
   }
+
+  window.reloadStormDO = function() {
+    fetchStormDO();
+    initStormWebSocket();
+  };
 
   fetchStormDO();
   initStormWebSocket();
