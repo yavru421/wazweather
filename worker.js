@@ -162,9 +162,118 @@ class SettingsInjector {
   }
 }
 
+// ═══ STORM_DO DURABLE OBJECT CLASS ═══
+export class StormDO {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+    this.sockets = new Set();
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+
+    // WebSocket upgrade handler for live streaming severe storm telemetry
+    if (request.headers.get("Upgrade") === "websocket") {
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.state.acceptWebSocket(server);
+      this.sockets.add(server);
+
+      // Send initial live state on connect
+      const stateData = (await this.state.storage.get("storm_state")) || {
+        alert: null,
+        briefing: "Monitoring live atmospheric conditions for Wood County & Lake Wazeecha.",
+        updated_at: new Date().toISOString()
+      };
+      server.send(JSON.stringify(stateData));
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    // HTTP GET endpoint to retrieve cached state instantly (<5ms)
+    if (request.method === "GET") {
+      const cached = (await this.state.storage.get("storm_state")) || {
+        alert: null,
+        briefing: "Live radar and satellite feeds normal across Lake Wazeecha region.",
+        updated_at: new Date().toISOString()
+      };
+      return new Response(JSON.stringify(cached), {
+        headers: { "Content-Type": "application/json" }
+      });
+    }
+
+    // HTTP POST endpoint to update storm state from worker background checks
+    if (request.method === "POST") {
+      try {
+        const payload = await request.json();
+        const now = new Date().toISOString();
+        let briefing = payload.briefing;
+
+        // If severe alert present and no pre-generated briefing, generate with Workers AI
+        if (payload.alert && this.env.AI) {
+          try {
+            const aiResp = await this.env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
+              messages: [
+                { role: "system", content: "You write urgent 1-sentence severe weather field advisories for Lake Wazeecha contractors and residents." },
+                { role: "user", content: `Summarize this severe weather alert into one punchy action sentence: ${payload.alert.event} - ${payload.alert.headline}` }
+              ],
+              max_tokens: 60
+            });
+            briefing = aiResp?.response?.trim() || payload.alert.headline;
+          } catch (e) {
+            briefing = payload.alert.headline || "Severe weather alert active for Wood County.";
+          }
+        }
+
+        const newState = {
+          alert: payload.alert || null,
+          briefing: briefing || "Live conditions stable across Wood County.",
+          updated_at: now
+        };
+
+        await this.state.storage.put("storm_state", newState);
+
+        // Broadcast updated state to all connected WebSockets
+        const message = JSON.stringify(newState);
+        for (const ws of this.state.getWebSockets()) {
+          try { ws.send(message); } catch (e) {}
+        }
+
+        return new Response(JSON.stringify({ success: true, state: newState }), {
+          headers: { "Content-Type": "application/json" }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ error: err.message }), { status: 500 });
+      }
+    }
+
+    return new Response("Not Found", { status: 404 });
+  }
+
+  webSocketMessage(ws, message) {
+    // Echo/ping handler for persistent WebSockets
+    try {
+      if (message === "ping") ws.send("pong");
+    } catch (e) {}
+  }
+
+  webSocketClose(ws) {
+    this.sockets.delete(ws);
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+
+    // Route /api/storm-do requests straight to the StormDO Durable Object
+    if (url.pathname === '/api/storm-do' || url.pathname === '/api/storm-do/ws') {
+      if (env.STORM_DO) {
+        const id = env.STORM_DO.idFromName('wood-county-primary');
+        const stub = env.STORM_DO.get(id);
+        return stub.fetch(request);
+      }
+    }
 
     // Intercept html page requests
     const isWazweatherPage = url.pathname === "/" || url.pathname === "/personalization" || url.pathname.startsWith("/wazweather");
@@ -584,9 +693,28 @@ async function runChecks(env) {
     const now = Date.now();
     const ONE_HOUR = 60 * 60 * 1000;
 
-    // 1. NWS Alerts
+    // 1. NWS Alerts & StormDO Ingestion
     if (nws?.features) {
       if (!state.sent_nws_alerts) state.sent_nws_alerts = {};
+      const activeAlert = nws.features[0]?.properties || null;
+
+      // Sync active alert state into StormDO Durable Object
+      if (env.STORM_DO) {
+        try {
+          const doId = env.STORM_DO.idFromName('wood-county-primary');
+          const stub = env.STORM_DO.get(doId);
+          await stub.fetch('http://internal/api/storm-do', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              alert: activeAlert ? { event: activeAlert.event, headline: activeAlert.headline, expires: activeAlert.expires } : null
+            })
+          });
+        } catch (doErr) {
+          console.error('[cron] StormDO sync error:', doErr.message);
+        }
+      }
+
       for (const feature of nws.features) {
         const props   = feature.properties;
         const alertId = props.id || feature.id;

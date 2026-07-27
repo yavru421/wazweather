@@ -533,6 +533,51 @@
   function tickClock(){ setText('waz-clock', new Date().toLocaleTimeString('en-US',{hour12:false})); }
   setInterval(tickClock, 1000); tickClock();
 
+  /* ⚡ StormDO Integration ⚡ */
+  function updateStormDOUI(data) {
+    if (!data) return;
+    var alertBar = el('waz-storm-alert-bar');
+    if (!alertBar) return;
+    if (data.alert) {
+      alertBar.style.display = 'block';
+      setText('waz-sab-title', '⚠️ ' + (data.alert.event || 'SEVERE WEATHER ALERT').toUpperCase());
+      setText('waz-sab-headline', data.briefing || data.alert.headline || 'Active warning in effect');
+      setText('waz-sab-meta', 'StormDO Live Telemetry · Updated ' + (data.updated_at ? new Date(data.updated_at).toLocaleTimeString() : 'Just now'));
+    } else if (data.briefing && data.briefing.includes('warning')) {
+      alertBar.style.display = 'block';
+      setText('waz-sab-title', '⚠️ ATMOSPHERIC WATCH ACTIVE');
+      setText('waz-sab-headline', data.briefing);
+      setText('waz-sab-meta', 'StormDO Live Telemetry');
+    }
+  }
+
+  function fetchStormDO() {
+    fetch('/api/storm-do')
+      .then(function(r) { return r.json(); })
+      .then(function(d) { updateStormDOUI(d); })
+      .catch(function(e) { console.warn('[StormDO] Fetch error:', e); });
+  }
+
+  function initStormWebSocket() {
+    try {
+      var protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      var wsUrl = protocol + '//' + window.location.host + '/api/storm-do/ws';
+      var ws = new WebSocket(wsUrl);
+      ws.onmessage = function(ev) {
+        try {
+          var d = JSON.parse(ev.data);
+          updateStormDOUI(d);
+        } catch (e) {}
+      };
+      ws.onerror = function() { fetchStormDO(); };
+    } catch (e) {
+      fetchStormDO();
+    }
+  }
+
+  fetchStormDO();
+  initStormWebSocket();
+
 
 
   
