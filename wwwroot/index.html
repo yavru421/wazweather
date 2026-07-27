@@ -239,9 +239,12 @@
     </div>
 
     <!-- Main Temp Display -->
-    <div style="text-align: center; margin: 40px 0;">
-      <div id="waz-main-temp" style="font-size: 5rem; font-weight: 900; line-height: 1; letter-spacing: -3px; color: #ffffff;">--°</div>
-      <div id="waz-main-desc" style="font-size: 1.2rem; font-weight: 700; color: #98989d; margin-top: 10px;">Loading...</div>
+    <div style="text-align: center; margin: 30px 0;">
+      <div style="display:inline-flex; align-items:flex-start; justify-content:center; gap:4px;">
+        <div id="waz-main-temp" style="font-size: 5.5rem; font-weight: 900; line-height: 1; letter-spacing: -3px; color: #ffffff;">--°</div>
+        <button id="waz-unit-toggle" onclick="toggleTempUnits()" style="pointer-events:auto; background:rgba(57,255,20,0.1); border:1px solid rgba(57,255,20,0.3); color:#39FF14; padding:4px 10px; border-radius:12px; font-size:1rem; font-weight:800; cursor:pointer; margin-top:8px; transition:all 0.2s;" title="Toggle °F / °C">°F</button>
+      </div>
+      <div id="waz-main-desc" style="font-size: 1.2rem; font-weight: 700; color: #98989d; margin-top: 8px;">Loading...</div>
     </div>
 
     <!-- Compact stat strip -->
@@ -496,6 +499,9 @@
 (function() {
   'use strict';
   var LAT = 44.3936, LON = -89.8173;
+  var TEMP_UNITS = 'F';
+  var LOCATION_LABEL = 'WazWeather · Local';
+
   // Parse URL parameters if present
   var urlParams = new URLSearchParams(window.location.search);
   if (urlParams.has('lat') && urlParams.has('lon')) {
@@ -505,18 +511,101 @@
 
   var WX_URL, USGS_URL, NWS_URL, AQI_URL;
 
-  function updateUrls(lat, lon) {
-    LAT = lat;
-    LON = lon;
+  function updateUrls(lat, lon, units) {
+    LAT = lat || 44.3936;
+    LON = lon || -89.8173;
+    if (units) TEMP_UNITS = units.toUpperCase();
+    var unitParam = (TEMP_UNITS === 'C' || TEMP_UNITS === 'CELSIUS') ? 'celsius' : 'fahrenheit';
+
+    var toggleBtn = document.getElementById('waz-unit-toggle');
+    if (toggleBtn) toggleBtn.textContent = '°' + TEMP_UNITS;
+
     WX_URL = 'https://api.open-meteo.com/v1/forecast?latitude='+LAT+'&longitude='+LON+
       '&hourly=temperature_2m,apparent_temperature,wind_speed_10m,wind_direction_10m,precipitation_probability,precipitation,weather_code,uv_index,relative_humidity_2m,pressure_msl'+
       '&daily=sunrise,sunset,uv_index_max,precipitation_probability_max,wind_gusts_10m_max,weather_code,precipitation_sum,temperature_2m_max,temperature_2m_min'+
-      '&forecast_days=7&timezone=America%2FChicago&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch';
+      '&forecast_days=7&timezone=America%2FChicago&temperature_unit='+unitParam+'&wind_speed_unit=mph&precipitation_unit=inch';
     USGS_URL = 'https://waterservices.usgs.gov/nwis/iv/?sites=05395000&parameterCd=00060,00065&format=json&period=P7D';
     NWS_URL  = 'https://api.weather.gov/alerts/active?point='+LAT+','+LON;
     AQI_URL  = 'https://air-quality-api.open-meteo.com/v1/air-quality?latitude='+LAT+'&longitude='+LON+'&current=us_aqi,uv_index';
   }
   updateUrls(LAT, LON);
+
+  window.applyUserPreferences = function(prefsInput) {
+    var prefs = typeof prefsInput === 'string' ? JSON.parse(prefsInput) : prefsInput;
+    if (!prefs) return;
+
+    // 1. Theme application
+    var theme = (prefs.theme_preference || prefs.theme || 'Dark').toLowerCase();
+    var section = document.getElementById("wazeecha-telemetry");
+    var overviewCard = document.getElementById("waz-overview");
+    if (theme === 'light' || theme === 'glacier') {
+      if (section) section.style.background = '#f8fafc';
+      if (overviewCard) overviewCard.style.background = 'radial-gradient(ellipse at 30% 0%, #e2e8f0 0%, #cbd5e1 100%)';
+      document.body.style.backgroundColor = '#f8fafc';
+      document.body.style.color = '#0f172a';
+    } else if (theme === 'oled' || theme === 'black') {
+      if (section) section.style.background = '#000000';
+      if (overviewCard) overviewCard.style.background = '#000000';
+      document.body.style.backgroundColor = '#000000';
+      document.body.style.color = '#ffffff';
+    } else if (theme === 'neon' || theme === 'cyberpunk') {
+      if (section) section.style.background = '#030014';
+      if (overviewCard) overviewCard.style.background = 'radial-gradient(ellipse at 30% 0%, #2e0854 0%, #030014 65%)';
+      document.body.style.backgroundColor = '#030014';
+      document.body.style.color = '#00f0ff';
+    } else {
+      if (section) section.style.background = '#12141c';
+      if (overviewCard) overviewCard.style.background = 'radial-gradient(ellipse at 30% 0%, #0c2340 0%, #050a06 65%)';
+      document.body.style.backgroundColor = '#12141c';
+      document.body.style.color = '#ffffff';
+    }
+
+    // 2. Units
+    if (prefs.temp_units || prefs.units) {
+      TEMP_UNITS = (prefs.temp_units || prefs.units).toUpperCase();
+    }
+
+    // 3. Zip Code Geocoding
+    var zip = (prefs.default_zip || prefs.zip || '').trim();
+    if (zip && zip.length >= 5) {
+      fetch('https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(zip) + '&count=1')
+        .then(function(r){ return r.json(); })
+        .then(function(d){
+          if (d && d.results && d.results[0]) {
+            var res = d.results[0];
+            var cityStr = res.name + (res.admin1_code ? ', ' + res.admin1_code : '');
+            LOCATION_LABEL = 'WazWeather · ' + cityStr;
+            var srcEl = document.querySelector('.ri-source-lbl');
+            if (srcEl) srcEl.textContent = LOCATION_LABEL;
+            localStorage.removeItem('wazv5_wx');
+            updateUrls(res.latitude, res.longitude, TEMP_UNITS);
+            if (typeof fetchAll === 'function') fetchAll();
+          } else {
+            updateUrls(LAT, LON, TEMP_UNITS);
+            if (typeof fetchAll === 'function') fetchAll();
+          }
+        }).catch(function(e){
+          updateUrls(LAT, LON, TEMP_UNITS);
+          if (typeof fetchAll === 'function') fetchAll();
+        });
+    } else {
+      updateUrls(LAT, LON, TEMP_UNITS);
+      localStorage.removeItem('wazv5_wx');
+      if (typeof fetchAll === 'function') fetchAll();
+    }
+  };
+
+  window.toggleTempUnits = function() {
+    var newUnit = TEMP_UNITS === 'C' ? 'F' : 'C';
+    var prefs = {};
+    try {
+      var raw = localStorage.getItem('waz_user_prefs');
+      if (raw) prefs = JSON.parse(raw);
+    } catch(e){}
+    prefs.temp_units = newUnit;
+    localStorage.setItem('waz_user_prefs', JSON.stringify(prefs));
+    window.applyUserPreferences(prefs);
+  };
 
   var persona = 'lake';
   var wxCache = null;
@@ -1377,6 +1466,22 @@
   /* Init */
   function initWazv5(){
     setWazMode(localStorage.getItem('waz_hud_mode') || 'foreman');
+    var rawPrefs = localStorage.getItem('waz_user_prefs');
+    if (rawPrefs) {
+      try {
+        var parsed = JSON.parse(rawPrefs);
+        if (parsed.default_zip || parsed.temp_units || parsed.theme_preference) {
+          window.applyUserPreferences(parsed);
+          return;
+        }
+      } catch(e){}
+    }
+    if (window.__USER_SETTINGS__) {
+      try {
+        window.applyUserPreferences(window.__USER_SETTINGS__);
+        return;
+      } catch(e){}
+    }
     if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(function(pos) {
         var newLat = pos.coords.latitude;

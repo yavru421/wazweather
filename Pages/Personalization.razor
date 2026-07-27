@@ -366,17 +366,18 @@
             }
 
             // Always persist locally (Zero Liability Architecture)
-            await JSRuntime.InvokeVoidAsync("wazSetLocalStorage", "waz_user_prefs", System.Text.Json.JsonSerializer.Serialize(payload));
+            var jsonPrefs = System.Text.Json.JsonSerializer.Serialize(payload);
+            await JSRuntime.InvokeVoidAsync("wazSetLocalStorage", "waz_user_prefs", jsonPrefs);
+            try
+            {
+                await JSRuntime.InvokeVoidAsync("applyUserPreferences", jsonPrefs);
+            }
+            catch (Exception jsEx)
+            {
+                Console.WriteLine($"JS Apply Prefs Notice: {jsEx.Message}");
+            }
             
             showSuccess = true;
-            if (themePreference == "OLED")
-            {
-                await JSRuntime.InvokeVoidAsync("document.body.style.setProperty", "background-color", "#000000");
-            }
-            else
-            {
-                await JSRuntime.InvokeVoidAsync("document.body.style.setProperty", "background-color", "#12141c");
-            }
         }
         catch (Exception ex)
         {
