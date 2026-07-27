@@ -226,6 +226,21 @@
 <div id="waz-overview" class="waz-card waz-scroll" data-share-text="Live weather from WazWeather:">
   <div class="card-share-btn" onclick="shareCard(this)" style="position:absolute;bottom:30px;right:20px;width:40px;height:40px;background:rgba(255,255,255,0.1);border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:10;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg></div>
   <div class="ri-body">
+    <!-- Dynamic Personalized Greeting Banner -->
+    <div id="waz-greeting-card" style="margin-top: 6px; margin-bottom: 14px; background: linear-gradient(135deg, rgba(10, 132, 255, 0.15) 0%, rgba(57, 255, 20, 0.08) 100%); border: 1px solid rgba(10, 132, 255, 0.3); border-radius: 14px; padding: 12px 16px; backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+      <div>
+        <div id="waz-user-greeting" style="font-size: 1.3rem; font-weight: 800; color: #ffffff; letter-spacing: -0.2px; line-height: 1.2;">
+          Good afternoon! 👋
+        </div>
+        <div id="waz-user-subtext" style="font-size: 0.82rem; color: rgba(255,255,255,0.7); margin-top: 3px;">
+          Lake Wazeecha regional weather intel
+        </div>
+      </div>
+      <div id="waz-user-badge" style="background: rgba(59, 130, 246, 0.2); border: 1px solid rgba(59, 130, 246, 0.4); color: #60a5fa; font-size: 0.7rem; font-weight: 800; padding: 3px 8px; border-radius: 12px; text-transform: uppercase; white-space: nowrap;">
+        GUEST
+      </div>
+    </div>
+
     <div class="ri-source">
       <div><div class="ri-source-lbl">WazWeather · Local</div></div>
       <div id="waz-updated">—</div>
@@ -264,6 +279,74 @@
     <!-- Personalization Button & SSO Gate State -->
     <div style="margin-top: 14px; pointer-events: auto;">
       <script>
+        window.updateUserGreeting = function() {
+          var hour = new Date().getHours();
+          var salutation = "Good morning";
+          if (hour >= 12 && hour < 17) salutation = "Good afternoon";
+          else if (hour >= 17 && hour < 22) salutation = "Good evening";
+          else if (hour >= 22 || hour < 5) salutation = "Good night";
+
+          var session = window.__USER_SESSION__;
+          var settings = window.__USER_SETTINGS__;
+          var localPrefs = null;
+          try {
+            var raw = localStorage.getItem('waz_user_prefs');
+            if (raw) localPrefs = JSON.parse(raw);
+          } catch(e) {}
+
+          var rawName = null;
+          if (session && (session.name || session.username || session.email)) {
+            rawName = session.name || session.username || session.email;
+          } else if (localPrefs && localPrefs.username) {
+            rawName = localPrefs.username;
+          } else if (settings && settings.username && settings.username !== 'Guest') {
+            rawName = settings.username;
+          }
+
+          var name = "";
+          if (rawName) {
+            if (rawName.indexOf('@') !== -1) {
+              rawName = rawName.split('@')[0];
+            }
+            rawName = rawName.split('.')[0].replace(/_/g, ' ').replace(/-/g, ' ');
+            var words = rawName.trim().split(/\s+/);
+            if (words[0]) {
+              name = words[0].charAt(0).toUpperCase() + words[0].slice(1);
+            }
+          }
+
+          var greetingEl = document.getElementById("waz-user-greeting");
+          var subtextEl = document.getElementById("waz-user-subtext");
+          var badgeEl = document.getElementById("waz-user-badge");
+          var btn = document.getElementById("waz-personalization-gate-btn");
+          var label = document.getElementById("waz-personalization-gate-label");
+
+          if (name && name.length > 0) {
+            if (greetingEl) greetingEl.textContent = salutation + ", " + name + ". 👋";
+            if (subtextEl) subtextEl.textContent = "Synced with DGC Account (" + ((session && session.tier) || "PRO").toUpperCase() + ")";
+            if (badgeEl) {
+              badgeEl.textContent = ((session && session.tier) || "PRO").toUpperCase();
+              badgeEl.style.background = "rgba(57,255,20,0.2)";
+              badgeEl.style.borderColor = "rgba(57,255,20,0.4)";
+              badgeEl.style.color = "#39FF14";
+            }
+            if (label) label.textContent = "ACCOUNT: " + name.toUpperCase() + " (" + ((session && session.tier) || "PRO").toUpperCase() + ") · ⚡ SYNCED";
+            if (btn) {
+              btn.style.borderColor = "rgba(57,255,20,0.4)";
+              btn.style.background = "rgba(57,255,20,0.1)";
+            }
+          } else {
+            if (greetingEl) greetingEl.textContent = salutation + "! 👋";
+            if (subtextEl) subtextEl.textContent = "Lake Wazeecha regional weather intel";
+            if (badgeEl) {
+              badgeEl.textContent = "GUEST";
+              badgeEl.style.background = "rgba(59, 130, 246, 0.2)";
+              badgeEl.style.borderColor = "rgba(59, 130, 246, 0.4)";
+              badgeEl.style.color = "#60a5fa";
+            }
+          }
+        };
+
         document.addEventListener("DOMContentLoaded", function() {
           var settings = window.__USER_SETTINGS__;
           if (settings && settings.theme) {
@@ -283,16 +366,7 @@
               if (overviewCard) overviewCard.style.background = 'radial-gradient(ellipse at 30% 0%, #065f46 0%, #022c22 65%)';
             }
           }
-          var session = window.__USER_SESSION__;
-          var btn = document.getElementById("waz-personalization-gate-btn");
-          var label = document.getElementById("waz-personalization-gate-label");
-          if (session && session.sub) {
-            if (label) label.textContent = "ACCOUNT: " + session.email + " (" + (session.tier || "FREE").toUpperCase() + ") · ⚡ " + (session.tokens_remaining || 840) + " PTS";
-            if (btn) {
-              btn.style.borderColor = "rgba(57,255,20,0.4)";
-              btn.style.background = "rgba(57,255,20,0.1)";
-            }
-          }
+          window.updateUserGreeting();
         });
       </script>
       <a id="waz-personalization-gate-btn" href="https://personalization.dondlingergc.com" style="width: 100%; background: rgba(59,130,246,0.1); border: 1px solid rgba(59,130,246,0.3); border-radius: 13px; padding: 14px; color: #ffffff; font-size: 1.1rem; font-weight: 700; text-transform: uppercase; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; box-sizing: border-box;">
@@ -592,6 +666,9 @@
       updateUrls(LAT, LON, TEMP_UNITS);
       localStorage.removeItem('wazv5_wx');
       if (typeof fetchAll === 'function') fetchAll();
+    }
+    if (typeof window.updateUserGreeting === 'function') {
+      window.updateUserGreeting();
     }
   };
 

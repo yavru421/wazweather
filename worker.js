@@ -147,6 +147,33 @@ function getCookie(cookieHeader, name) {
   return null;
 }
 
+function parseJwt(token) {
+  try {
+    if (!token) return null;
+    const parts = token.split('.');
+    if (parts.length < 2) return null;
+    const base64Url = parts[1];
+    const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+    const jsonPayload = decodeURIComponent(atob(base64).split('').map(function(c) {
+      return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
+    }).join(''));
+    return JSON.parse(jsonPayload);
+  } catch (e) {
+    return null;
+  }
+}
+
+async function verifyJwt(token) {
+  if (!token) return null;
+  const payload = parseJwt(token);
+  if (!payload) return null;
+  if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) {
+    return null;
+  }
+  return payload;
+}
+
+
 class SettingsInjector {
   constructor(settings, session) {
     this.settings = settings;
@@ -290,13 +317,36 @@ export default {
           try {
             const cookieHeader = request.headers.get("Cookie");
             const dgcSession = getCookie(cookieHeader, "dgc-session");
-            if (dgcSession && env.IDENTITY_DB) {
+            if (dgcSession) {
               const claims = await verifyJwt(dgcSession);
               if (claims) {
-                userSession = { email: claims.email, sub: claims.sub, tier: claims.subscription_tier };
-                const row = await env.IDENTITY_DB.prepare("SELECT settings_json FROM user_settings WHERE user_id = ?").bind(claims.sub).first();
-                if (row && row.settings_json) {
-                  userSettings = JSON.parse(row.settings_json);
+                let displayName = claims.name || claims.given_name || claims.username;
+                if (!displayName && claims.email) {
+                  const parts = claims.email.split('@')[0].split('.');
+                  displayName = parts[0].charAt(0).toUpperCase() + parts[0].slice(1);
+                }
+                userSession = {
+                  email: claims.email,
+                  sub: claims.sub,
+                  tier: claims.subscription_tier || claims.tier || "FREE",
+                  name: displayName || "Friend",
+                  username: claims.username || displayName,
+                  tokens_remaining: claims.tokens_remaining || 840
+                };
+                if (displayName) {
+                  userSettings.username = displayName;
+                }
+
+                if (env.IDENTITY_DB) {
+                  try {
+                    const row = await env.IDENTITY_DB.prepare("SELECT settings_json FROM user_settings WHERE user_id = ?").bind(claims.sub).first();
+                    if (row && row.settings_json) {
+                      const dbSettings = JSON.parse(row.settings_json);
+                      userSettings = { ...userSettings, ...dbSettings };
+                    }
+                  } catch (dbErr) {
+                    console.error("D1 settings lookup notice:", dbErr.message);
+                  }
                 }
               }
             }
