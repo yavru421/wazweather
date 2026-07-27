@@ -288,6 +288,34 @@
 
           var session = window.__USER_SESSION__;
           var settings = window.__USER_SETTINGS__;
+
+          // 1. Check URL query parameters (e.g., ?user=John, ?email=john@...)
+          try {
+            var params = new URLSearchParams(window.location.search);
+            var uParam = params.get('user') || params.get('username') || params.get('name') || params.get('email');
+            if (uParam) {
+              if (!session) session = {};
+              if (uParam.indexOf('@') !== -1) {
+                session.email = uParam;
+              } else {
+                session.name = uParam;
+              }
+              window.__USER_SESSION__ = session;
+              localStorage.setItem('waz_user_session', JSON.stringify(session));
+            }
+          } catch(e) {}
+
+          // 2. Check cached local storage session
+          if (!session) {
+            try {
+              var cachedSession = localStorage.getItem('waz_user_session');
+              if (cachedSession) {
+                session = JSON.parse(cachedSession);
+                window.__USER_SESSION__ = session;
+              }
+            } catch(e) {}
+          }
+
           var localPrefs = null;
           try {
             var raw = localStorage.getItem('waz_user_prefs');
@@ -366,7 +394,30 @@
               if (overviewCard) overviewCard.style.background = 'radial-gradient(ellipse at 30% 0%, #065f46 0%, #022c22 65%)';
             }
           }
+
           window.updateUserGreeting();
+
+          // Async client-side SSO check with credentials
+          try {
+            fetch('https://personalization.dondlingergc.com/api/auth/me', { credentials: 'include' })
+              .then(function(res) { return res.ok ? res.json() : null; })
+              .then(function(data) {
+                if (data && data.success && data.user) {
+                  window.__USER_SESSION__ = {
+                    email: data.user.email,
+                    tier: data.user.subscription_tier || 'PRO',
+                    sub: data.user.id
+                  };
+                  try {
+                    localStorage.setItem('waz_user_session', JSON.stringify(window.__USER_SESSION__));
+                  } catch(e) {}
+                  window.updateUserGreeting();
+                }
+              })
+              .catch(function(err) {
+                console.log('SSO client sync notice:', err);
+              });
+          } catch(e) {}
         });
       </script>
       <a id="waz-personalization-gate-btn" href="https://personalization.dondlingergc.com" style="width: 100%; background: rgba(59,130,246,0.1); border: 1px solid rgba(59,130,246,0.3); border-radius: 13px; padding: 14px; color: #ffffff; font-size: 1.1rem; font-weight: 700; text-transform: uppercase; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; box-sizing: border-box;">
