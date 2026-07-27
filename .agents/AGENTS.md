@@ -20,10 +20,11 @@ Cloudflare CI automatically builds and deploys on every push. Direct wrangler de
 </RULE[AGENTS.md]>
 
 <RULE[AGENTS.md]>
-**Mandatory `agy-mcp-server` Sidecar Execution Invariant:**
-From this moment forward, ALL terminal operations, DuckDB scripts, Python executions, and system actions across all skills, rules, and agents MUST be executed EXCLUSIVELY through `agy-mcp-server` (`exec_cmd`) or dedicated script files (`.py`/`.ps1`). 
-- Raw inline subshell commands via `run_command` (`pwsh.exe -c "..."`) are STRICTLY BANNED.
-- All command parameters must be passed as structured argument arrays to prevent string-escaping bugs and unclosed subshell hangs.
+**`agy-mcp-server` Sidecar Execution Guidance:**
+For complex multi-line scripts, DuckDB operations, and commands requiring structured argument arrays, PREFER using `agy-mcp-server` (`exec_cmd`) or dedicated script files (`.py`/`.ps1`) to prevent string-escaping bugs.
+- Simple single-binary invocations (e.g., `git status`, `python script.py`, `conda list`) MAY use native `run_command` directly.
+- Raw inline multi-statement PowerShell strings via `run_command` remain DISCOURAGED due to escaping fragility.
+- When in doubt, use `agy-mcp-server` or write a dedicated script file.
 </RULE[AGENTS.md]>
 
 <RULE[AGENTS.md]>
