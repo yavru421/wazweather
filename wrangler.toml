@@ -29,5 +29,6 @@ class_name = "StormDO"
 
 [[migrations]]
 tag = "v1"
-new_classes = ["StormDO"]
+new_sqlite_classes = ["StormDO"]
+
 
