@@ -20,8 +20,8 @@ database_id = "1128e99a-70e1-458c-b0b7-d548a10a5533"
 [triggers]
 crons = ["*/15 * * * *"]
 
-[ai]
-binding = "AI"
+# [ai]
+# binding = "AI"
 
 [[durable_objects.bindings]]
 name = "STORM_DO"
