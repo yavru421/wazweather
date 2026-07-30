@@ -23,12 +23,6 @@ database_id = "1128e99a-70e1-458c-b0b7-d548a10a5533"
 # [ai]
 # binding = "AI"
 
-[[durable_objects.bindings]]
-name = "STORM_DO"
-class_name = "StormDO"
-
-[[migrations]]
-tag = "v1"
-new_sqlite_classes = ["StormDO"]
+# StormDO disabled
 
 

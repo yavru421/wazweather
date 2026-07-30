@@ -299,17 +299,9 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
-    // Route /api/storm-do requests straight to location/user specific StormDO Durable Object
+    // Route /api/storm-do requests - DISABLED
     if (url.pathname === '/api/storm-do' || url.pathname === '/api/storm-do/ws') {
-      if (env.STORM_DO) {
-        const zipParam = url.searchParams.get('zip');
-        const userParam = url.searchParams.get('user');
-        const cfZip = request.cf?.postalCode;
-        const locationKey = zipParam || userParam || cfZip || '54494';
-        const doId = env.STORM_DO.idFromName(`storm-loc-${locationKey}`);
-        const stub = env.STORM_DO.get(doId);
-        return stub.fetch(request);
-      }
+      return new Response(JSON.stringify({ disabled: true }), { status: 410, headers: { 'Content-Type': 'application/json' } });
     }
 
     // Intercept html page requests
