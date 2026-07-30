@@ -713,6 +713,9 @@ export default {
 };
 
 async function runChecks(env) {
+  // Cron checks disabled to neutralize resource churn
+  console.log('[cron] Neutralized.');
+  return;
   const WEATHER_URL = 'https://api.open-meteo.com/v1/forecast?latitude=44.3936&longitude=-89.8173&current=temperature_2m,precipitation,weather_code,wind_gusts_10m&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,weather_code&timezone=America%2FChicago&wind_speed_unit=mph&precipitation_unit=inch&temperature_unit=fahrenheit';
   const USGS_URL    = 'https://waterservices.usgs.gov/nwis/iv/?format=json&sites=05400760&parameterCd=00060,00065&siteStatus=all';
   const NWS_URL     = 'https://api.weather.gov/alerts/active?point=44.3936,-89.8173';

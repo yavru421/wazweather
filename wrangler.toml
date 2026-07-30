@@ -17,8 +17,8 @@ binding = "IDENTITY_DB"
 database_name = "dondlingergc-identity-db"
 database_id = "1128e99a-70e1-458c-b0b7-d548a10a5533"
 
-[triggers]
-crons = ["*/15 * * * *"]
+# [triggers]
+# crons = ["*/15 * * * *"]
 
 # [ai]
 # binding = "AI"
