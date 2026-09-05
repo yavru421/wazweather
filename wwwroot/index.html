@@ -1,11 +1,4 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"><title>WaZWeather</title><base href="/"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><link href="WaZWeather.styles.css" rel="stylesheet"><script type="importmap">{
-  "imports": {
-    "./_framework/blazor.webassembly.js": "./_framework/blazor.webassembly.js",
-    "./_framework/dotnet.native.js": "./_framework/dotnet.native.js",
-    "./_framework/dotnet.runtime.js": "./_framework/dotnet.runtime.js",
-    "./_framework/dotnet.js": "./_framework/dotnet.js"
-  }
-}</script><script src="https://cdn.jsdelivr.net/npm/chart.js/dist/chart.umd.js"></script><script src="js/telemetry.js"></script><style>*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; } body { font-family: system-ui, -apple-system, sans-serif; background-color: #12141c; color: #ffffff; margin: 0; padding: 0; overflow: hidden; width: 100vw; height: 100vh; }</style></head><body>
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"><title>WaZWeather</title><base href="/"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><script type="module" src="metropolis-taskbar.mjs"></script><script src="https://cdn.jsdelivr.net/npm/chart.js/dist/chart.umd.js"></script><script src="js/telemetry.js"></script><style>*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; } body { font-family: system-ui, -apple-system, sans-serif; background-color: #12141c; color: #ffffff; margin: 0; padding: 0; overflow: hidden; width: 100vw; height: 100vh; }</style></head><body><metropolis-taskbar></metropolis-taskbar>
                               <!-- WaZWeather v5 — Rain Intel + Split Radar + 7-Day Forecast -->
      <section id="wazeecha-telemetry" class="telemetry-section content-section" style="position:fixed;inset:0;z-index:9999;background:#12141c;margin:0;padding:0;display:flex;flex-direction:row;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scroll-behavior:smooth;-webkit-overflow-scrolling:touch;">
 
@@ -19,9 +12,9 @@
 #waz-live-badge{display:flex;align-items:center;gap:5px;}
 .waz-live-dot{width:6px;height:6px;border-radius:50%;background:#39FF14;box-shadow:0 0 8px #39FF14;animation:wazpulse 2s ease-in-out infinite;}
 @keyframes wazpulse{0%,100%{opacity:1}50%{opacity:.25}}
-.waz-live-label{color:#39FF14;font-size:1.1rem;font-weight:800;letter-spacing:2px;text-transform:uppercase;}
-#waz-clock{font-family:ui-monospace,monospace;font-size:1.2rem;font-weight:700;color:#ffffff;}
-#waz-close-btn{pointer-events:auto;background:rgba(255,255,255,.08);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.18);color:#ffffff;width:42px;height:42px;border-radius:21px;display:flex;align-items:center;justify-content:center;cursor:pointer;transition:background .2s;flex-shrink:0;}
+.waz-live-label{color:#39FF14;font-size:0.85rem;font-weight:800;letter-spacing:1.5px;text-transform:uppercase;}
+#waz-clock{font-family:ui-monospace,monospace;font-size:1rem;font-weight:700;color:#ffffff;}
+#waz-close-btn{pointer-events:auto;background:rgba(255,255,255,.08);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.18);color:#ffffff;width:38px;height:38px;border-radius:19px;display:flex;align-items:center;justify-content:center;cursor:pointer;transition:background .2s;flex-shrink:0;}
 #waz-close-btn:active{background:rgba(255,255,255,.22);}
 .waz-card{width:100vw;height:100vh;flex-shrink:0;scroll-snap-align:start;scroll-snap-stop:always;position:relative;box-sizing:border-box;}
 .waz-scroll{overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;height:100%;}
@@ -29,53 +22,53 @@
 
 /* ═══ Card 1: RAIN INTEL ═══ */
 #waz-rain-intel{background:radial-gradient(ellipse at 30% 0%,#0c2340 0%,#050a06 65%);}
-.ri-body{padding:72px 18px 36px;max-width:480px;margin:0 auto;display:flex;flex-direction:column;gap:14px;}
+.ri-body{padding:max(env(safe-area-inset-top,0px),56px) 16px 80px;max-width:480px;margin:0 auto;display:flex;flex-direction:column;gap:12px;}
 .ri-source{display:flex;justify-content:space-between;align-items:center;}
-.ri-source-lbl{color:#0a84ff;font-size:1.1rem;font-weight:800;text-transform:uppercase;letter-spacing:2px;}
-#waz-updated{color:#9ca3af;font-size:1.1rem;}
+.ri-source-lbl{color:#0a84ff;font-size:0.85rem;font-weight:800;text-transform:uppercase;letter-spacing:1.5px;}
+#waz-updated{color:#9ca3af;font-size:0.8rem;}
 
 /* Countdown hero */
-.ri-countdown-hero{background:linear-gradient(135deg,rgba(59,130,246,.12),rgba(59,130,246,.04));border:1px solid rgba(59,130,246,.25);border-radius:20px;padding:18px 20px;display:flex;flex-direction:column;gap:6px;}
-.ri-countdown-label{color:#0a84ff;font-size:1.1rem;font-weight:800;text-transform:uppercase;letter-spacing:1.5px;}
-#waz-countdown-main{font-size:3rem;font-weight:900;color:#ffffff;letter-spacing:-1px;line-height:1;}
-#waz-countdown-sub{font-size:1rem;color:#94a3b8;margin-top:2px;}
-.ri-today-strip{display:flex;gap:10px;}
-.ri-today-cell{flex:1;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:3px;}
-.ri-today-lbl{color:#98989d;font-size:1.2rem;text-transform:uppercase;font-weight:700;letter-spacing:.5px;}
-#waz-today-total{color:#0a84ff;font-size:1.8rem;font-weight:900;}
-#waz-today-max-pct{color:#f97316;font-size:1.8rem;font-weight:900;}
-#waz-tomorrow-rain{color:#a78bfa;font-size:1.8rem;font-weight:900;}
+.ri-countdown-hero{background:linear-gradient(135deg,rgba(59,130,246,.12),rgba(59,130,246,.04));border:1px solid rgba(59,130,246,.25);border-radius:16px;padding:14px 16px;display:flex;flex-direction:column;gap:4px;}
+.ri-countdown-label{color:#0a84ff;font-size:0.75rem;font-weight:800;text-transform:uppercase;letter-spacing:1.5px;}
+#waz-countdown-main{font-size:2.2rem;font-weight:900;color:#ffffff;letter-spacing:-1px;line-height:1.05;}
+#waz-countdown-sub{font-size:0.78rem;color:#94a3b8;margin-top:2px;line-height:1.3;}
+.ri-today-strip{display:flex;gap:8px;}
+.ri-today-cell{flex:1;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:2px;}
+.ri-today-lbl{color:#98989d;font-size:0.72rem;text-transform:uppercase;font-weight:700;letter-spacing:.5px;}
+#waz-today-total{color:#0a84ff;font-size:1.4rem;font-weight:900;}
+#waz-today-max-pct{color:#f97316;font-size:1.4rem;font-weight:900;}
+#waz-tomorrow-rain{color:#a78bfa;font-size:1.4rem;font-weight:900;}
 
 /* 12-hr rain bar chart */
-.ri-bars-block{background:rgba(59,130,246,.04);border:1px solid rgba(59,130,246,.18);border-radius:16px;padding:12px 12px 10px;}
-.ri-bars-hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;}
-.ri-bars-title{color:#0a84ff;font-size:1.1rem;font-weight:800;text-transform:uppercase;letter-spacing:1px;}
-#waz-rain-summary{font-size:.9rem;font-weight:700;color:#ffffff;}
-.ri-bars{display:flex;align-items:flex-end;gap:3px;height:50px;}
+.ri-bars-block{background:rgba(59,130,246,.04);border:1px solid rgba(59,130,246,.18);border-radius:14px;padding:12px 12px 10px;}
+.ri-bars-hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;}
+.ri-bars-title{color:#0a84ff;font-size:0.78rem;font-weight:800;text-transform:uppercase;letter-spacing:1px;}
+#waz-rain-summary{font-size:0.8rem;font-weight:700;color:#ffffff;}
+.ri-bars{display:flex;align-items:flex-end;gap:3px;height:45px;}
 .ri-bar-col{display:flex;flex-direction:column;align-items:center;gap:2px;flex:1;min-width:0;}
-.ri-bar-pct{color:#0a84ff;font-size:.46rem;font-weight:700;line-height:1;}
+.ri-bar-pct{color:#0a84ff;font-size:.5rem;font-weight:700;line-height:1;}
 .ri-bar-fill{width:100%;border-radius:3px 3px 0 0;min-height:2px;}
-.ri-bar-lbl{color:#98989d;font-size:.46rem;text-align:center;white-space:nowrap;overflow:hidden;line-height:1.2;}
-#waz-rain-next{color:#98989d;font-size:.7rem;margin-top:8px;padding-top:7px;border-top:1px solid rgba(255,255,255,.05);}
+.ri-bar-lbl{color:#98989d;font-size:.5rem;text-align:center;white-space:nowrap;overflow:hidden;line-height:1.2;}
+#waz-rain-next{color:#98989d;font-size:.72rem;margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,.05);}
 #waz-rain-next span{color:#ffffff;font-weight:700;}
 
 /* Compact stat strip */
 .ri-stat-strip{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;}
-.ri-stat{background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.05);border-radius:14px;padding:11px 10px;display:flex;flex-direction:column;gap:2px;}
-.ri-stat-lbl{color:#98989d;font-size:1.2rem;text-transform:uppercase;font-weight:700;}
-.ri-stat-val{color:#ffffff;font-size:1.8rem;font-weight:800;line-height:1.1;}
-.ri-stat-sub{color:#98989d;font-size:.62rem;}
-.ri-sun-row{display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,.02);border:1px solid rgba(255,255,255,.04);border-radius:13px;padding:10px 14px;}
-.ri-sun-item{display:flex;align-items:center;gap:7px;}
-.ri-sun-lbl{color:#98989d;font-size:1.2rem;text-transform:uppercase;font-weight:700;}
-.ri-sun-val{color:#ffffff;font-size:1.1rem;font-weight:700;}
-.ri-sun-sep{flex:1;height:1px;background:rgba(255,255,255,.05);margin:0 10px;}
-.ri-persona-row{display:flex;gap:7px;flex-wrap:wrap;}
-.ri-persona-btn{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);border-radius:18px;padding:6px 12px;color:#98989d;font-size:.68rem;font-weight:700;cursor:pointer;transition:all .2s;}
+.ri-stat{background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.05);border-radius:12px;padding:10px 8px;display:flex;flex-direction:column;gap:2px;}
+.ri-stat-lbl{color:#98989d;font-size:0.68rem;text-transform:uppercase;font-weight:700;}
+.ri-stat-val{color:#ffffff;font-size:1.25rem;font-weight:800;line-height:1.1;}
+.ri-stat-sub{color:#98989d;font-size:.65rem;}
+.ri-sun-row{display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,.02);border:1px solid rgba(255,255,255,.04);border-radius:12px;padding:8px 12px;}
+.ri-sun-item{display:flex;align-items:center;gap:6px;}
+.ri-sun-lbl{color:#98989d;font-size:0.68rem;text-transform:uppercase;font-weight:700;}
+.ri-sun-val{color:#ffffff;font-size:0.85rem;font-weight:700;}
+.ri-sun-sep{flex:1;height:1px;background:rgba(255,255,255,.05);margin:0 8px;}
+.ri-persona-row{display:flex;gap:6px;flex-wrap:wrap;}
+.ri-persona-btn{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:5px 10px;color:#98989d;font-size:.68rem;font-weight:700;cursor:pointer;transition:all .2s;}
 .ri-persona-btn.active{background:rgba(57,255,20,.1);border-color:rgba(57,255,20,.35);color:#39FF14;}
-.ri-advice{background:rgba(255,255,255,.02);border:1px solid rgba(255,255,255,.05);border-radius:13px;padding:10px 12px;}
-.ri-advice-lbl{color:#98989d;font-size:1.2rem;text-transform:uppercase;font-weight:700;margin-bottom:4px;}
-#waz-advice{color:#ffffff;font-size:1rem;line-height:1.45;font-weight:500;}
+.ri-advice{background:rgba(255,255,255,.02);border:1px solid rgba(255,255,255,.05);border-radius:12px;padding:10px 12px;}
+.ri-advice-lbl{color:#98989d;font-size:0.68rem;text-transform:uppercase;font-weight:700;margin-bottom:3px;}
+#waz-advice{color:#ffffff;font-size:0.88rem;line-height:1.4;font-weight:500;}
 
 /* ═══ Card 2: RADAR (Split 70/30) ═══ */
 #waz-radar{display:flex;flex-direction:column;padding:0;}
@@ -226,40 +219,71 @@
 <div id="waz-overview" class="waz-card waz-scroll" data-share-text="Live weather from WazWeather:">
   <div class="card-share-btn" onclick="shareCard(this)" style="position:absolute;bottom:30px;right:20px;width:40px;height:40px;background:rgba(255,255,255,0.1);border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:10;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg></div>
   <div class="ri-body">
-    <!-- Dynamic Personalized Greeting Banner -->
-    <div id="waz-greeting-card" style="margin-top: 6px; margin-bottom: 14px; background: linear-gradient(135deg, rgba(10, 132, 255, 0.15) 0%, rgba(57, 255, 20, 0.08) 100%); border: 1px solid rgba(10, 132, 255, 0.3); border-radius: 14px; padding: 12px 16px; backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+    <!-- Dynamic Personalized Greeting Banner (Compact Mobile HUD) -->
+    <div id="waz-greeting-card" style="margin-top: 4px; margin-bottom: 8px; background: linear-gradient(135deg, rgba(10, 132, 255, 0.12) 0%, rgba(57, 255, 20, 0.05) 100%); border: 1px solid rgba(10, 132, 255, 0.25); border-radius: 12px; padding: 8px 12px; backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: space-between; gap: 8px;">
       <div>
-        <div id="waz-user-greeting" style="font-size: 1.3rem; font-weight: 800; color: #ffffff; letter-spacing: -0.2px; line-height: 1.2;">
+        <div id="waz-user-greeting" style="font-size: 1.05rem; font-weight: 800; color: #ffffff; letter-spacing: -0.2px; line-height: 1.2;">
           Good afternoon! 👋
         </div>
-        <div id="waz-user-subtext" style="font-size: 0.82rem; color: rgba(255,255,255,0.7); margin-top: 3px;">
-          Lake Wazeecha regional weather intel
+        <div id="waz-user-subtext" style="font-size: 0.72rem; color: rgba(255,255,255,0.7); margin-top: 1px;">
+          Lake Wazeecha & Wood County
         </div>
       </div>
-      <div id="waz-user-badge" style="background: rgba(59, 130, 246, 0.2); border: 1px solid rgba(59, 130, 246, 0.4); color: #60a5fa; font-size: 0.7rem; font-weight: 800; padding: 3px 8px; border-radius: 12px; text-transform: uppercase; white-space: nowrap;">
+      <div id="waz-user-badge" style="background: rgba(59, 130, 246, 0.15); border: 1px solid rgba(59, 130, 246, 0.3); color: #60a5fa; font-size: 0.65rem; font-weight: 800; padding: 2px 7px; border-radius: 10px; text-transform: uppercase; white-space: nowrap;">
         GUEST
       </div>
     </div>
 
     <div class="ri-source">
-      <div><div class="ri-source-lbl">WazWeather · Local</div></div>
+      <div><div class="ri-source-lbl">WazWeather · Lake Wazeecha & Wood County</div></div>
       <div id="waz-updated">—</div>
     </div>
 
+    <!-- 🌡️ MAIN TEMP & WEATHER HERO (ABOVE THE FOLD) 🌡️ -->
+    <div style="text-align: center; margin: 8px 0 16px;">
+      <div style="display:inline-flex; align-items:flex-start; justify-content:center; gap:4px;">
+        <div id="waz-main-temp" style="font-size: 4.8rem; font-weight: 900; line-height: 1; letter-spacing: -3px; color: #ffffff;">--°</div>
+        <button id="waz-unit-toggle" onclick="toggleTempUnits()" style="pointer-events:auto; background:rgba(57,255,20,0.1); border:1px solid rgba(57,255,20,0.3); color:#39FF14; padding:3px 8px; border-radius:10px; font-size:0.85rem; font-weight:800; cursor:pointer; margin-top:6px; transition:all 0.2s;" title="Toggle °F / °C">°F</button>
+      </div>
+      <div id="waz-main-desc" style="font-size: 1.05rem; font-weight: 700; color: #98989d; margin-top: 4px;">Loading weather...</div>
+    </div>
+
+    <!-- 🌧 MINUTE-BY-MINUTE RAIN ARRIVAL COUNTDOWN HERO 🌧 -->
+    <div class="ri-countdown-hero" style="margin-top: 4px;">
+      <div class="ri-countdown-label">🌧 Precipitation Countdown</div>
+      <div id="waz-countdown-main">Checking…</div>
+      <div id="waz-countdown-sub">Analyzing radar reflectivity & NWS grid telemetry</div>
+    </div>
+
+    <!-- ⚡ HYPER-LOCAL LAKE & RIVER HYDROLOGY HERO WIDGET ⚡ -->
+    <div id="waz-lake-hero-widget" style="margin-top: 8px; background: linear-gradient(135deg, rgba(10,132,255,0.12) 0%, rgba(30,58,138,0.2) 100%); border: 1px solid rgba(10,132,255,0.3); border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px;">
+      <div style="display: flex; justify-content: space-between; align-items: center;">
+        <span style="color: #60a5fa; font-size: 0.72rem; font-weight: 800; letter-spacing: 1px; text-transform: uppercase;">🌊 Lake Wazeecha & River Intel</span>
+        <span id="waz-lake-status-badge" style="background: rgba(57,255,20,0.15); border: 1px solid rgba(57,255,20,0.3); color: #39FF14; font-size: 0.65rem; font-weight: 800; padding: 2px 8px; border-radius: 10px; text-transform: uppercase;">NORMAL FLOW</span>
+      </div>
+      <div style="display: flex; align-items: baseline; gap: 8px;">
+        <div id="waz-lake-cfs" style="font-size: 1.9rem; font-weight: 900; color: #ffffff; letter-spacing: -1px; line-height: 1;">-- CFS</div>
+        <div id="waz-lake-stage" style="font-size: 0.88rem; font-weight: 700; color: #94a3b8;">Stage: -- ft</div>
+      </div>
+      <div id="waz-lake-brief" style="font-size: 0.75rem; color: #cbd5e1; line-height: 1.3;">
+        USGS 05400760 Wisconsin Rapids gauge monitoring dam discharge & spillway currents.
+      </div>
+    </div>
+
     <!-- ⚡ SEVERE STORM ALERT HUD BANNER ⚡ -->
-    <div id="waz-storm-alert-bar" style="display:none; margin-top: 10px;">
+    <div id="waz-storm-alert-bar" style="display:none; margin-top: 8px;">
       <div class="sab-title" id="waz-sab-title">⚠️ SEVERE WEATHER WATCH ACTIVE</div>
       <div class="sab-eta" id="waz-sab-headline">Strong Storm System Approaching Region</div>
       <div class="sab-meta" id="waz-sab-meta">Monitoring live NWS radar feeds & atmospheric instability.</div>
     </div>
 
-    <!-- Main Temp Display -->
-    <div style="text-align: center; margin: 30px 0;">
-      <div style="display:inline-flex; align-items:flex-start; justify-content:center; gap:4px;">
-        <div id="waz-main-temp" style="font-size: 5.5rem; font-weight: 900; line-height: 1; letter-spacing: -3px; color: #ffffff;">--°</div>
-        <button id="waz-unit-toggle" onclick="toggleTempUnits()" style="pointer-events:auto; background:rgba(57,255,20,0.1); border:1px solid rgba(57,255,20,0.3); color:#39FF14; padding:4px 10px; border-radius:12px; font-size:1rem; font-weight:800; cursor:pointer; margin-top:8px; transition:all 0.2s;" title="Toggle °F / °C">°F</button>
+    <!-- 📱 ONE-TAP PWA INSTALL BANNER 📱 -->
+    <div id="waz-pwa-install-banner" style="display:none; margin-top: 8px; background: rgba(57,255,20,0.08); border: 1px solid rgba(57,255,20,0.25); border-radius: 12px; padding: 10px 12px; align-items: center; justify-content: space-between; gap: 10px;">
+      <div>
+        <div style="font-size: 0.8rem; font-weight: 800; color: #39FF14;">Install WazWeather PWA</div>
+        <div style="font-size: 0.68rem; color: #94a3b8;">Instant home screen radar & dam flow without app store bloat.</div>
       </div>
-      <div id="waz-main-desc" style="font-size: 1.2rem; font-weight: 700; color: #98989d; margin-top: 8px;">Loading...</div>
+      <button id="waz-pwa-install-btn" style="background: #39FF14; color: #000000; border: none; font-weight: 800; font-size: 0.7rem; padding: 5px 10px; border-radius: 6px; cursor: pointer; text-transform: uppercase;">Install</button>
     </div>
 
     <!-- Compact stat strip -->
@@ -289,6 +313,28 @@
           var session = window.__USER_SESSION__;
           var settings = window.__USER_SETTINGS__;
 
+          // 0. Check wildcard domain cookie metropolis_session / dgc-session
+          if (!session) {
+            try {
+              var cookieMatch = document.cookie.match(/(?:^|; )(?:metropolis_session|dgc-session)=([^;]+)/);
+              if (cookieMatch) {
+                var parts = cookieMatch[1].split('.');
+                if (parts.length >= 2) {
+                  var decoded = JSON.parse(atob(parts[1]));
+                  session = {
+                    fullName: decoded.full_name || (decoded.first_name ? (decoded.first_name + ' ' + (decoded.last_name || '')).trim() : null),
+                    firstName: decoded.first_name,
+                    lastName: decoded.last_name,
+                    username: decoded.display_handle || decoded.handle || decoded.username,
+                    email: decoded.email,
+                    tier: (decoded.subscription_tier || decoded.tier || 'FREE').toUpperCase()
+                  };
+                  window.__USER_SESSION__ = session;
+                }
+              }
+            } catch(e) {}
+          }
+
           // 1. Check URL query parameters (e.g., ?user=John, ?email=john@...)
           try {
             var params = new URLSearchParams(window.location.search);
@@ -298,7 +344,7 @@
               if (uParam.indexOf('@') !== -1) {
                 session.email = uParam;
               } else {
-                session.name = uParam;
+                session.fullName = uParam;
               }
               window.__USER_SESSION__ = session;
               localStorage.setItem('waz_user_session', JSON.stringify(session));
@@ -323,8 +369,8 @@
           } catch(e) {}
 
           var rawName = null;
-          if (session && (session.name || session.username || session.email)) {
-            rawName = session.name || session.username || session.email;
+          if (session) {
+            rawName = session.fullName || (session.firstName ? (session.firstName + ' ' + (session.lastName || '')).trim() : null) || session.username || session.email;
           } else if (localPrefs && localPrefs.username) {
             rawName = localPrefs.username;
           } else if (settings && settings.username && settings.username !== 'Guest') {
@@ -333,13 +379,11 @@
 
           var name = "";
           if (rawName) {
-            if (rawName.indexOf('@') !== -1) {
-              rawName = rawName.split('@')[0];
-            }
-            rawName = rawName.split('.')[0].replace(/_/g, ' ').replace(/-/g, ' ');
-            var words = rawName.trim().split(/\s+/);
-            if (words[0]) {
-              name = words[0].charAt(0).toUpperCase() + words[0].slice(1);
+            if (rawName.indexOf('@') !== -1 && (!session || (!session.fullName && !session.firstName))) {
+              var userPart = rawName.split('@')[0];
+              name = userPart.replace(/[._-]/g, ' ').replace(/\b\w/g, function(c){ return c.toUpperCase(); });
+            } else {
+              name = rawName;
             }
           }
 
@@ -350,15 +394,16 @@
           var label = document.getElementById("waz-personalization-gate-label");
 
           if (name && name.length > 0) {
+            var tierDisplay = ((session && session.tier) || "FREE").toUpperCase();
             if (greetingEl) greetingEl.textContent = salutation + ", " + name + ". 👋";
-            if (subtextEl) subtextEl.textContent = "Synced with DGC Account (" + ((session && session.tier) || "PRO").toUpperCase() + ")";
+            if (subtextEl) subtextEl.textContent = "Synced with DGC Account (" + tierDisplay + ")";
             if (badgeEl) {
-              badgeEl.textContent = ((session && session.tier) || "PRO").toUpperCase();
+              badgeEl.textContent = tierDisplay;
               badgeEl.style.background = "rgba(57,255,20,0.2)";
               badgeEl.style.borderColor = "rgba(57,255,20,0.4)";
               badgeEl.style.color = "#39FF14";
             }
-            if (label) label.textContent = "ACCOUNT: " + name.toUpperCase() + " (" + ((session && session.tier) || "PRO").toUpperCase() + ") · ⚡ SYNCED";
+            if (label) label.textContent = "ACCOUNT: " + name.toUpperCase() + " (" + tierDisplay + ") · ⚡ SYNCED";
             if (btn) {
               btn.style.borderColor = "rgba(57,255,20,0.4)";
               btn.style.background = "rgba(57,255,20,0.1)";
@@ -397,33 +442,10 @@
 
           window.updateUserGreeting();
 
-          // Async client-side SSO check with credentials
-          try {
-            fetch('https://personalization.dondlingergc.com/api/auth/me', { credentials: 'include' })
-              .then(function(res) { return res.ok ? res.json() : null; })
-              .then(function(data) {
-                if (data && data.success && data.user) {
-                  window.__USER_SESSION__ = {
-                    email: data.user.email,
-                    tier: data.user.subscription_tier || 'PRO',
-                    sub: data.user.id
-                  };
-                  try {
-                    localStorage.setItem('waz_user_session', JSON.stringify(window.__USER_SESSION__));
-                  } catch(e) {}
-                  window.updateUserGreeting();
-                }
-              })
-              .catch(function(err) {
-                console.log('SSO client sync notice:', err);
-              });
-          } catch(e) {}
+          // SSO sync removed as personalization hub is decommissioned
         });
       </script>
-      <a id="waz-personalization-gate-btn" href="https://personalization.dondlingergc.com" style="width: 100%; background: rgba(59,130,246,0.1); border: 1px solid rgba(59,130,246,0.3); border-radius: 13px; padding: 14px; color: #ffffff; font-size: 1.1rem; font-weight: 700; text-transform: uppercase; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; box-sizing: border-box;">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0a84ff" stroke-width="2.5"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1 0-2.83 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        <span id="waz-personalization-gate-label">🔒 LOGIN WITH DGC ACCOUNT</span>
-      </a>
+
     </div>
   </div>
 </div>
@@ -2569,6 +2591,52 @@ Check live hydrology & weather flow: ${shareUrl}`;
           return `<div title="${hr}:00 — ${val.toFixed(3)}\"" style="flex:1; height:${pct}%; background:${color}; border-radius:3px 3px 0 0; min-height:4px; position:relative; ${isNow ? 'box-shadow:0 0 6px #38bdf8;' : ''}">${isNow ? '<div style="position:absolute;top:-6px;left:50%;transform:translateX(-50%);width:6px;height:6px;background:#39ff14;border-radius:50%;"></div>' : ''}</div>`;
         }).join('');
 
+        // Calculate minute-by-minute Rain Arrival Countdown for Card 1 Hero
+        const nextRainIndex = precips.findIndex((val, idx) => val > 0.005 && idx >= 0);
+        const cdMain = document.getElementById('waz-countdown-main');
+        const cdSub = document.getElementById('waz-countdown-sub');
+        if (cdMain && cdSub) {
+          if (precips[0] > 0.01) {
+            cdMain.textContent = 'Raining Now';
+            cdMain.style.color = '#38bdf8';
+            cdSub.textContent = `Active precipitation (~${precips[0].toFixed(2)}" / hr) across Lake Wazeecha`;
+          } else if (nextRainIndex > 0) {
+            const rainDate = new Date(times[nextRainIndex]);
+            const diffMin = Math.round((rainDate - now) / 60000);
+            const hrs = Math.floor(diffMin / 60);
+            const mins = diffMin % 60;
+            cdMain.textContent = hrs > 0 ? `Rain in ~${hrs}h ${mins}m` : `Rain in ~${mins} mins`;
+            cdMain.style.color = '#f97316';
+            cdSub.textContent = `Expected arrival around ${rainDate.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})} (${precips[nextRainIndex].toFixed(2)}" rate)`;
+          } else {
+            cdMain.textContent = 'Dry Next 24h';
+            cdMain.style.color = '#39FF14';
+            cdSub.textContent = 'No significant precipitation detected in local Wood County grid';
+          }
+        }
+
+        // PWA Install Prompt Listener
+        let deferredPrompt;
+        window.addEventListener('beforeinstallprompt', (e) => {
+          e.preventDefault();
+          deferredPrompt = e;
+          const pwaBanner = document.getElementById('waz-pwa-install-banner');
+          const pwaBtn = document.getElementById('waz-pwa-install-btn');
+          if (pwaBanner) pwaBanner.style.display = 'flex';
+          if (pwaBtn) {
+            pwaBtn.onclick = async () => {
+              if (deferredPrompt) {
+                deferredPrompt.prompt();
+                const { outcome } = await deferredPrompt.userChoice;
+                if (outcome === 'accepted') {
+                  pwaBanner.style.display = 'none';
+                }
+                deferredPrompt = null;
+              }
+            };
+          }
+        });
+
         // Show labels at 0h, 6h, 12h, 18h, 24h
         const labelTimes = [0, 6, 12, 18, 23];
         labelsEl.innerHTML = labelTimes.map(offset => {
@@ -2657,7 +2725,27 @@ Check live hydrology & weather flow: ${shareUrl}`;
             const cfsCurrent = parseFloat(currentVal);
             const cfsPrev    = valuesList.length > 2 ? parseFloat(valuesList[valuesList.length - 2].value) : cfsCurrent;
             document.getElementById('metric-cfs').textContent = `${cfsCurrent.toLocaleString()} CFS`;
-            // telemetry-flow element removed in v3
+            
+            // Sync Card 1 Lake & River Hero Widget
+            const lakeHeroCfs = document.getElementById('waz-lake-cfs');
+            if (lakeHeroCfs) lakeHeroCfs.textContent = `${cfsCurrent.toLocaleString()} CFS`;
+            const lakeStatusBadge = document.getElementById('waz-lake-status-badge');
+            if (lakeStatusBadge) {
+              if (cfsCurrent > 30000) {
+                lakeStatusBadge.textContent = 'HIGH WATER / CAUTION';
+                lakeStatusBadge.style.background = 'rgba(239,68,68,0.2)';
+                lakeStatusBadge.style.color = '#ef4444';
+              } else if (cfsCurrent > 20000) {
+                lakeStatusBadge.textContent = 'ELEVATED FLOW';
+                lakeStatusBadge.style.background = 'rgba(249,115,22,0.2)';
+                lakeStatusBadge.style.color = '#f97316';
+              } else {
+                lakeStatusBadge.textContent = 'NORMAL FLOW';
+                lakeStatusBadge.style.background = 'rgba(57,255,20,0.15)';
+                lakeStatusBadge.style.color = '#39FF14';
+              }
+            }
+
             // Trend arrow
             const trendEl = document.getElementById('metric-trend');
             if (trendEl) {
@@ -2674,6 +2762,8 @@ Check live hydrology & weather flow: ${shareUrl}`;
           } else if (code === '00065') {
             const gaugeFt = parseFloat(currentVal);
             document.getElementById('metric-gauge').textContent = `${gaugeFt.toFixed(2)} ft`;
+            const lakeHeroStage = document.getElementById('waz-lake-stage');
+            if (lakeHeroStage) lakeHeroStage.textContent = `Stage: ${gaugeFt.toFixed(2)} ft`;
             const step = Math.max(1, Math.floor(valuesList.length / 40));
             for(let i=0; i<valuesList.length; i+=step) gaugeData.push(parseFloat(valuesList[i].value));
             // Trigger flood stage bar (async, non-blocking)

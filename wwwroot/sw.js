@@ -1,12 +1,13 @@
 // sw.js — WaZWeather Minimal Service Worker (PWA installability only)
 // No push subscription endpoints exist on standalone — all push logic gracefully silenced.
 
-const CACHE_NAME = 'wazweather-v2';
+const CACHE_NAME = 'wazweather-v3';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
-  '/radar-worker.js',
-  '/manifest.webmanifest'
+  '/manifest.webmanifest',
+  '/js/telemetry.js',
+  '/metropolis-taskbar.mjs'
 ];
 
 self.addEventListener('install', event => {
