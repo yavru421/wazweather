@@ -2,8 +2,12 @@ name = "wazweather"
 compatibility_date = "2025-01-01"
 main = "worker.js"
 
+[[routes]]
+pattern = "wazweather.dondlingergc.com"
+custom_domain = true
+
 [assets]
-directory = "wwwroot"
+directory = "publish/wwwroot"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
 
@@ -12,17 +16,8 @@ binding = "waz_analytics"
 database_name = "waz-analytics"
 database_id = "38d497a4-5a97-41c4-b89c-1ba47a0dea4f"
 
-[[d1_databases]]
-binding = "IDENTITY_DB"
-database_name = "dondlingergc-identity-db"
-database_id = "1128e99a-70e1-458c-b0b7-d548a10a5533"
+[ai]
+binding = "AI"
 
-# [triggers]
-# crons = ["*/15 * * * *"]
-
-# [ai]
-# binding = "AI"
-
-# StormDO disabled
-
-
+[triggers]
+crons = ["*/15 * * * *"]

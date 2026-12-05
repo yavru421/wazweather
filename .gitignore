@@ -5,9 +5,12 @@
 [Ll]ogs/
 dist/
 publish_temp/
+publish_test/
 publish/
 out/
 output/
+tail_output.txt
+*.secret.json
 
 ## IDE and editor files
 .vs/

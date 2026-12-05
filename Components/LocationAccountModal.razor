@@ -1,0 +1,293 @@
+@inject AppStateService AppState
+
+@if (IsOpen)
+{
+    <div class="modal-backdrop" @onclick="Close">
+        <div class="modal-card" @onclick:stopPropagation="true">
+            <div class="modal-hdr">
+                <h2>📍 Locations &amp; Account</h2>
+                <button class="close-x" @onclick="Close">✕</button>
+            </div>
+
+            <!-- Phone GPS Control -->
+            <div class="intel-card">
+                <div class="intel-hdr">
+                    <span class="intel-title">Phone GPS Location</span>
+                    <button class="btn-secondary" @onclick="TriggerGpsAsync" disabled="@_gpsBusy">
+                        @(_gpsBusy ? "Locating…" : "📡 Use My GPS")
+                    </button>
+                </div>
+                <label style="display:flex;align-items:center;justify-content:space-between;margin-top:10px;font-size:0.78rem;color:#cbd5e1;cursor:pointer;">
+                    <span>Auto-match phone GPS when app opens</span>
+                    <input type="checkbox" checked="@AppState.GpsAutoMode" @onchange="OnGpsAutoToggle" style="accent-color:#39FF14;width:16px;height:16px;" />
+                </label>
+                @if (!string.IsNullOrEmpty(_gpsMsg))
+                {
+                    <div class="intel-desc" style="color:#7dd3fc;">@_gpsMsg</div>
+                }
+            </div>
+
+            <!-- Save Tapped Radar Pin Shortcut -->
+            @if (DroppedPinLat.HasValue && DroppedPinLon.HasValue)
+            {
+                <div class="intel-card" style="border-color:rgba(57,255,20,0.45);">
+                    <div class="intel-title" style="color:#39FF14;">Save Dropped Radar Pin</div>
+                    <div style="display:flex;gap:6px;margin-top:8px;">
+                        <input class="input-dark" placeholder="Spot name (e.g. Jobsite, Cabin)" @bind="_pinLabel" />
+                        <button class="btn-secondary" @onclick="UseOrSaveDroppedPinAsync">Use</button>
+                    </div>
+                </div>
+            }
+
+            <!-- Manual City / ZIP Search -->
+            <div class="intel-card">
+                <div class="intel-title">Search US City or ZIP</div>
+                <div style="display:flex;gap:6px;margin-top:8px;">
+                    <input class="input-dark" placeholder="e.g. 54494, Marshfield, Rome WI" @bind="_searchQuery" @bind:event="oninput" />
+                    <button class="btn-secondary" @onclick="SearchAsync">Find</button>
+                </div>
+                @if (_searchResults.Count > 0)
+                {
+                    <div style="display:flex;flex-direction:column;gap:6px;margin-top:10px;">
+                        @foreach (var r in _searchResults)
+                        {
+                            var cityStr = string.IsNullOrEmpty(r.Admin1) ? r.Name : $"{r.Name}, {r.Admin1}";
+                            var zip = r.Postcodes.FirstOrDefault();
+                            <div class="loc-row">
+                                <div>
+                                    <div style="font-size:0.8rem;font-weight:700;">@cityStr</div>
+                                    <div style="font-size:0.68rem;color:#94a3b8;">@(zip ?? $"{r.Lat:F2}, {r.Lon:F2}")</div>
+                                </div>
+                                <div style="display:flex;gap:5px;">
+                                    <button class="btn-secondary" @onclick="() => SelectSearchResultAsync(r, false)">Go</button>
+                                    @if (AppState.CurrentUser is not null)
+                                    {
+                                        <button class="btn-secondary" style="color:#39FF14;border-color:rgba(57,255,20,0.4);" @onclick="() => SelectSearchResultAsync(r, true)">+ Save</button>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+
+            <!-- Saved Locations (When Signed In) -->
+            @if (AppState.CurrentUser is not null)
+            {
+                <div class="intel-card">
+                    <div class="intel-hdr" style="margin-bottom:8px;">
+                        <span class="intel-title">Saved Spots (@AppState.CurrentUser.DisplayName)</span>
+                        <div style="display:flex;gap:6px;align-items:center;">
+                            @if (AppState.CurrentUser.Role == "admin")
+                            {
+                                <a class="btn-secondary" href="/admin" style="text-decoration:none;color:#39FF14;border-color:rgba(57,255,20,0.45);padding:5px 9px;font-size:0.72rem;">🛡️ Admin</a>
+                            }
+                            <button class="btn-danger" @onclick="LogoutAsync">Sign Out</button>
+                        </div>
+                    </div>
+                    <div style="display:flex;flex-direction:column;gap:6px;">
+                        @foreach (var loc in AppState.SavedLocations)
+                        {
+                            <div class="loc-row">
+                                <div style="cursor:pointer;flex:1;" @onclick="() => PickSavedAsync(loc)">
+                                    <div style="font-size:0.82rem;font-weight:800;color:#fff;">
+                                        @(loc.IsDefault == 1 ? "★ " : "")@loc.Label
+                                    </div>
+                                    <div style="font-size:0.7rem;color:#94a3b8;">@loc.CityName @(loc.ZipCode is not null ? $"· {loc.ZipCode}" : "")</div>
+                                </div>
+                                <div style="display:flex;gap:4px;">
+                                    @if (loc.IsDefault != 1)
+                                    {
+                                        <button class="btn-secondary" title="Set Default" @onclick="() => AppState.SetDefaultLocationAsync(loc.Id)">☆</button>
+                                    }
+                                    <button class="btn-danger" title="Delete" @onclick="() => AppState.DeleteLocationAsync(loc.Id)">✕</button>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                </div>
+
+                <!-- Account Security (Change Password / Sign Out All Devices) -->
+                <div class="intel-card">
+                    <div class="intel-hdr">
+                        <span class="intel-title">🔒 Account Security</span>
+                        <button class="btn-secondary" style="padding:5px 9px;font-size:0.72rem;" @onclick="() => { _showSecurity = !_showSecurity; _secMsg = null; }">
+                            @(_showSecurity ? "Hide" : "Manage")
+                        </button>
+                    </div>
+                    @if (_showSecurity)
+                    {
+                        <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px;">
+                            <input class="input-dark" type="password" placeholder="Current password" @bind="_curPw" />
+                            <input class="input-dark" type="password" placeholder="New password (8+ chars)" @bind="_newPw" />
+                            @if (!string.IsNullOrEmpty(_secMsg))
+                            {
+                                <div class="@(_secIsErr ? "err-text" : "ok-text")">@_secMsg</div>
+                            }
+                            <div style="display:flex;gap:6px;">
+                                <button class="btn-primary" style="flex:1;" @onclick="ChangePasswordAsync" disabled="@_secBusy">Update Password</button>
+                                <button class="btn-danger" @onclick="LogoutAllAsync" disabled="@_secBusy">Kick All Devices</button>
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
+            else
+            {
+                <!-- Sign In / Create Account -->
+                <div class="intel-card">
+                    <div class="intel-hdr" style="margin-bottom:8px;">
+                        <span class="intel-title">@(_isRegister ? "Create WaZWeather Account" : "Sign In to Sync Spots")</span>
+                        <button class="btn-secondary" @onclick="() => { _isRegister = !_isRegister; _authError = null; }">
+                            @(_isRegister ? "Have an account?" : "New account")
+                        </button>
+                    </div>
+                    <div style="display:flex;flex-direction:column;gap:8px;">
+                        @if (_isRegister)
+                        {
+                            <input class="input-dark" placeholder="Display Name (e.g. John)" @bind="_displayName" />
+                        }
+                        <input class="input-dark" type="email" placeholder="Email" @bind="_email" />
+                        <input class="input-dark" type="password" placeholder="Password (8+ chars)" @bind="_password" />
+                        @if (!string.IsNullOrEmpty(_authError))
+                        {
+                            <div class="err-text">@_authError</div>
+                        }
+                        <button class="btn-primary" @onclick="SubmitAuthAsync" disabled="@_authBusy">
+                            @(_authBusy ? "Working…" : _isRegister ? "Create Account & Sync" : "Sign In")
+                        </button>
+                    </div>
+                </div>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback OnUseGps { get; set; }
+    [Parameter] public EventCallback<(double Lat, double Lon, string Label, string SubLabel)> OnLocationPicked { get; set; }
+    [Parameter] public double? DroppedPinLat { get; set; }
+    [Parameter] public double? DroppedPinLon { get; set; }
+
+    private string _searchQuery = "";
+    private List<GeocodeResult> _searchResults = new();
+    private string _pinLabel = "";
+    private bool _gpsBusy;
+    private string? _gpsMsg;
+
+    private bool _isRegister = true;
+    private string _displayName = "";
+    private string _email = "";
+    private string _password = "";
+    private bool _authBusy;
+    private string? _authError;
+
+    private bool _showSecurity;
+    private string _curPw = "";
+    private string _newPw = "";
+    private bool _secBusy;
+    private string? _secMsg;
+    private bool _secIsErr;
+
+    private async Task ChangePasswordAsync()
+    {
+        _secBusy = true;
+        _secMsg = null;
+        var res = await AppState.ChangePasswordAsync(_curPw, _newPw);
+        _secBusy = false;
+        _secIsErr = !res.Ok;
+        _secMsg = res.Ok ? "Password updated & other sessions signed out." : (res.Error ?? "Update failed.");
+        if (res.Ok)
+        {
+            _curPw = "";
+            _newPw = "";
+        }
+    }
+
+    private async Task LogoutAllAsync()
+    {
+        _secBusy = true;
+        await AppState.LogoutAllAsync();
+        _secBusy = false;
+        _showSecurity = false;
+    }
+
+    private Task Close() => OnClose.InvokeAsync();
+
+    private async Task TriggerGpsAsync()
+    {
+        _gpsBusy = true;
+        _gpsMsg = null;
+        await OnUseGps.InvokeAsync();
+        _gpsBusy = false;
+    }
+
+    private async Task OnGpsAutoToggle(ChangeEventArgs e)
+    {
+        bool val = e.Value is bool b && b;
+        await AppState.SetGpsAutoModeAsync(val);
+        if (val) await TriggerGpsAsync();
+    }
+
+    private async Task SearchAsync()
+    {
+        _searchResults = await AppState.SearchPlacesAsync(_searchQuery);
+    }
+
+    private async Task SelectSearchResultAsync(GeocodeResult r, bool saveToAccount)
+    {
+        var cityStr = string.IsNullOrEmpty(r.Admin1) ? r.Name : $"{r.Name}, {r.Admin1}";
+        var zip = r.Postcodes.FirstOrDefault();
+        if (saveToAccount && AppState.CurrentUser is not null)
+        {
+            await AppState.SaveLocationAsync(r.Name, cityStr, zip, r.Lat, r.Lon, false);
+        }
+        await OnLocationPicked.InvokeAsync((r.Lat, r.Lon, r.Name, zip is not null ? $"{zip} · {cityStr}" : cityStr));
+        await Close();
+    }
+
+    private async Task UseOrSaveDroppedPinAsync()
+    {
+        if (!DroppedPinLat.HasValue || !DroppedPinLon.HasValue) return;
+        var label = string.IsNullOrWhiteSpace(_pinLabel) ? "Pinned Spot" : _pinLabel.Trim();
+        var sub = $"{DroppedPinLat.Value:F3}, {DroppedPinLon.Value:F3}";
+        if (AppState.CurrentUser is not null)
+        {
+            await AppState.SaveLocationAsync(label, sub, null, DroppedPinLat.Value, DroppedPinLon.Value, false);
+        }
+        await OnLocationPicked.InvokeAsync((DroppedPinLat.Value, DroppedPinLon.Value, label, sub));
+        _pinLabel = "";
+        await Close();
+    }
+
+    private async Task PickSavedAsync(SavedLocation loc)
+    {
+        await OnLocationPicked.InvokeAsync((loc.Lat, loc.Lon, loc.Label, loc.CityName));
+        await Close();
+    }
+
+    private async Task SubmitAuthAsync()
+    {
+        _authBusy = true;
+        _authError = null;
+        var res = _isRegister
+            ? await AppState.RegisterAsync(_email, _displayName, _password)
+            : await AppState.LoginAsync(_email, _password);
+        _authBusy = false;
+        if (!res.Ok)
+        {
+            _authError = res.Error;
+        }
+        else
+        {
+            _password = "";
+        }
+    }
+
+    private async Task LogoutAsync()
+    {
+        await AppState.LogoutAsync();
+    }
+}

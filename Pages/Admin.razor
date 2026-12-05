@@ -1,0 +1,945 @@
+@page "/admin"
+@inject AppStateService AppState
+@inject AdminApiService AdminApi
+@inject NavigationManager Nav
+
+<PageTitle>Admin Cockpit · WaZWeather</PageTitle>
+
+<div class="admin-shell">
+    @if (!_authorized)
+    {
+        <div class="admin-gate-wrap">
+            <div class="admin-gate-card">
+                <div class="admin-gate-hdr">
+                    <span class="live-dot"></span>
+                    <div>
+                        <h1>WaZWeather Admin Cockpit</h1>
+                        <div class="admin-sub">Wood County Edge Telemetry, Users &amp; Push Control</div>
+                    </div>
+                </div>
+
+                @if (_checkingAuth)
+                {
+                    <div class="admin-muted" style="padding:18px 0;text-align:center;">Verifying admin session…</div>
+                }
+                else
+                {
+                    <div class="admin-gate-tabs">
+                        <button class="tab-btn @(_authMode == "account" ? "active" : "")" @onclick='() => { _authMode = "account"; _authError = null; }'>Admin Account</button>
+                        <button class="tab-btn @(_authMode == "bearer" ? "active" : "")" @onclick='() => { _authMode = "bearer"; _authError = null; }'>Operator Key</button>
+                    </div>
+
+                    @if (_authMode == "account")
+                    {
+                        <div class="admin-form-col">
+                            @if (AppState.CurrentUser is not null && AppState.CurrentUser.Role != "admin")
+                            {
+                                <div class="err-text">Signed in as @AppState.CurrentUser.Email (role: @AppState.CurrentUser.Role). Admin privileges required.</div>
+                            }
+                            <input class="input-dark" type="email" placeholder="Admin Email" @bind="_loginEmail" />
+                            <input class="input-dark" type="password" placeholder="Password" @bind="_loginPassword" />
+                            @if (!string.IsNullOrEmpty(_authError))
+                            {
+                                <div class="err-text">@_authError</div>
+                            }
+                            <button class="btn-primary" @onclick="LoginAdminAccountAsync" disabled="@_authBusy">
+                                @(_authBusy ? "Authenticating…" : "Sign In to Admin Cockpit")
+                            </button>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="admin-form-col">
+                            <div class="admin-muted" style="font-size:0.74rem;">Held strictly in Blazor WASM memory (never persisted to storage).</div>
+                            <input class="input-dark" type="password" placeholder="Paste ADMIN_SECRET Bearer Token" @bind="_bearerInput" />
+                            @if (!string.IsNullOrEmpty(_authError))
+                            {
+                                <div class="err-text">@_authError</div>
+                            }
+                            <button class="btn-primary" @onclick="UnlockWithBearerAsync" disabled="@_authBusy">
+                                @(_authBusy ? "Verifying…" : "Unlock via Operator Key")
+                            </button>
+                        </div>
+                    }
+                }
+
+                <div style="margin-top:12px;text-align:center;">
+                    <a class="admin-link" href="/">← Return to Live Radar</a>
+                </div>
+            </div>
+        </div>
+    }
+    else
+    {
+        <div class="admin-container">
+            <!-- Sticky Top Bar -->
+            <header class="admin-topbar">
+                <div class="admin-brand">
+                    <span class="live-dot"></span>
+                    <div>
+                        <div class="admin-title">WaZWeather Admin Cockpit</div>
+                        <div class="admin-sub">
+                            @(_overview?.Runtime?.WorkerVersion ?? "v6.1") ·
+                            @(_overview?.Actor?.Type == "admin_bearer" ? "Operator Bearer" : $"Session: {_overview?.Actor?.Email ?? AppState.CurrentUser?.Email}")
+                        </div>
+                    </div>
+                </div>
+                <div class="admin-top-actions">
+                    <button class="btn-secondary" @onclick="RefreshAllAsync" disabled="@_busy">@(_busy ? "Syncing…" : "↻ Refresh")</button>
+                    <a class="btn-secondary" href="/" style="text-decoration:none;">← Radar</a>
+                    <button class="btn-danger" @onclick="LockOrLogoutAsync">@(AdminApi.HasBearerSecret ? "Lock" : "Sign Out")</button>
+                </div>
+            </header>
+
+            @if (!string.IsNullOrEmpty(_toast))
+            {
+                <div class="admin-toast @(_toastIsError ? "err" : "ok")">
+                    <span>@_toast</span>
+                    <button class="close-x" style="width:24px;height:24px;font-size:0.7rem;" @onclick="() => _toast = null">✕</button>
+                </div>
+            }
+
+            <!-- Live KPI Strip -->
+            @if (_overview is not null)
+            {
+                var c = _overview.Counts;
+                var cs = _overview.CronState;
+                var an = _overview.AnalyticsSummary;
+                <section class="admin-kpi-grid">
+                    <div class="kpi-card">
+                        <div class="kpi-lbl">Users</div>
+                        <div class="kpi-val">@c.Users</div>
+                        <div class="kpi-sub">@c.ActiveAdmins admin · @c.DisabledUsers disabled · @c.LockedUsers locked</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="kpi-lbl">Active Sessions</div>
+                        <div class="kpi-val" style="color:#39FF14;">@c.ActiveSessions</div>
+                        <div class="kpi-sub">@c.SavedLocations saved spots</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="kpi-lbl">Push Subscribers</div>
+                        <div class="kpi-val" style="color:#38bdf8;">@c.Subscriptions</div>
+                        <div class="kpi-sub">@c.Notifications alerts logged</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="kpi-lbl">AI Daily Budget</div>
+                        <div class="kpi-val">@cs.AiCallsToday <span style="font-size:0.9rem;color:#94a3b8;">/ @cs.MaxDailyAiCalls</span></div>
+                        <div class="kpi-sub">@cs.AiBudgetDate · @cs.TrackedNwsAlertIds NWS IDs</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="kpi-lbl">Traffic (24h)</div>
+                        <div class="kpi-val">@an.Loads24h</div>
+                        <div class="kpi-sub">@an.UniqueVisitors24h hashed · FCP @(an.AvgFcpMs.HasValue ? $"{an.AvgFcpMs:0}ms" : "--")</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="kpi-lbl">Auth Security (24h)</div>
+                        <div class="kpi-val" style="color:@(c.AuthFailures24h > 0 ? "#fbbf24" : "#34d399");">@c.AuthFailures24h</div>
+                        <div class="kpi-sub">failures / @c.AuthEvents24h events</div>
+                    </div>
+                </section>
+            }
+
+            <!-- Main Cockpit Tabs -->
+            <nav class="admin-tabs">
+                <button class="tab-btn @(_tab == "users" ? "active" : "")" @onclick='() => SwitchTabAsync("users")'>👥 Users &amp; Sessions</button>
+                <button class="tab-btn @(_tab == "push" ? "active" : "")" @onclick='() => SwitchTabAsync("push")'>🔔 Push &amp; Alerts</button>
+                <button class="tab-btn @(_tab == "cron" ? "active" : "")" @onclick='() => SwitchTabAsync("cron")'>⏱️ Cron, AI &amp; FDD</button>
+                <button class="tab-btn @(_tab == "analytics" ? "active" : "")" @onclick='() => SwitchTabAsync("analytics")'>📊 Analytics &amp; Audit</button>
+            </nav>
+
+            <!-- TAB 1: USERS & SESSIONS -->
+            @if (_tab == "users")
+            {
+                <div class="admin-panel">
+                    <div class="admin-panel-hdr">
+                        <div>
+                            <h2>Registered Users (@_users.Count)</h2>
+                            <div class="admin-sub">Manage roles, account lockouts, password resets, and session revocations.</div>
+                        </div>
+                        <div class="admin-inline-actions">
+                            <input class="input-dark" style="max-width:220px;" placeholder="Filter email or name…" @bind="_userFilter" @bind:event="oninput" />
+                            <button class="btn-secondary" @onclick="LoadUsersAsync">Search</button>
+                            <button class="btn-secondary" style="color:#39FF14;border-color:rgba(57,255,20,0.4);" @onclick="() => _showCreateUser = !_showCreateUser">
+                                @(_showCreateUser ? "Close" : "+ New User")
+                            </button>
+                        </div>
+                    </div>
+
+                    @if (_showCreateUser)
+                    {
+                        <div class="intel-card" style="margin-bottom:14px;border-color:rgba(57,255,20,0.4);">
+                            <div class="intel-title" style="margin-bottom:8px;">Provision Account</div>
+                            <div class="admin-create-grid">
+                                <input class="input-dark" placeholder="Display Name" @bind="_newDisplayName" />
+                                <input class="input-dark" type="email" placeholder="Email" @bind="_newEmail" />
+                                <input class="input-dark" type="password" placeholder="Password (8+ chars)" @bind="_newPassword" />
+                                <select class="input-dark" @bind="_newRole">
+                                    <option value="user">user</option>
+                                    <option value="admin">admin</option>
+                                </select>
+                                <button class="btn-primary" @onclick="CreateUserAsync" disabled="@_busy">Create</button>
+                            </div>
+                        </div>
+                    }
+
+                    @if (_users.Count == 0)
+                    {
+                        <div class="admin-empty">No user accounts found. Click "+ New User" above to provision an admin or user account.</div>
+                    }
+                    else
+                    {
+                        <div class="admin-table-wrap">
+                            <table class="admin-table">
+                                <thead>
+                                    <tr>
+                                        <th>Account</th>
+                                        <th>Role</th>
+                                        <th>Status</th>
+                                        <th>Sessions / Spots</th>
+                                        <th>Last Login</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var u in _users)
+                                    {
+                                        var isLocked = !string.IsNullOrEmpty(u.LockedUntil) && string.CompareOrdinal(u.LockedUntil, DateTime.UtcNow.ToString("O")) > 0;
+                                        <tr>
+                                            <td>
+                                                <div style="font-weight:800;color:#fff;">@u.DisplayName</div>
+                                                <div class="admin-mono">@u.Email</div>
+                                            </td>
+                                            <td>
+                                                <span class="badge @(u.Role == "admin" ? "badge-green" : "badge-sky")">@u.Role</span>
+                                            </td>
+                                            <td>
+                                                @if (u.IsDisabled)
+                                                {
+                                                    <span class="badge badge-red">Disabled</span>
+                                                }
+                                                else if (isLocked)
+                                                {
+                                                    <span class="badge badge-amber">Locked (@u.FailedLoginAttempts)</span>
+                                                }
+                                                else
+                                                {
+                                                    <span class="badge badge-green">Active</span>
+                                                }
+                                            </td>
+                                            <td class="admin-mono">@u.ActiveSessions sess · @u.SavedLocationsCount spots</td>
+                                            <td class="admin-mono">@FormatIsoShort(u.LastLoginAt)</td>
+                                            <td>
+                                                <div class="admin-row-btns">
+                                                    <button class="btn-secondary btn-xs" @onclick="() => ToggleRoleAsync(u)">
+                                                        @(u.Role == "admin" ? "Demote" : "Promote")
+                                                    </button>
+                                                    <button class="btn-secondary btn-xs" @onclick="() => ToggleDisabledAsync(u)">
+                                                        @(u.IsDisabled ? "Enable" : "Disable")
+                                                    </button>
+                                                    @if (isLocked || u.FailedLoginAttempts > 0)
+                                                    {
+                                                        <button class="btn-secondary btn-xs" style="color:#fbbf24;" @onclick="() => UnlockUserAsync(u)">Unlock</button>
+                                                    }
+                                                    <button class="btn-secondary btn-xs" @onclick="() => RevokeAllUserSessionsAsync(u)">Kick (@u.ActiveSessions)</button>
+                                                    <button class="btn-secondary btn-xs" @onclick="() => StartResetPassword(u)">Reset PW</button>
+                                                    <button class="btn-danger btn-xs" @onclick="() => DeleteUserAsync(u)">Delete</button>
+                                                </div>
+                                                @if (_resetUserId == u.Id)
+                                                {
+                                                    <div style="display:flex;gap:6px;margin-top:6px;">
+                                                        <input class="input-dark" style="padding:5px 8px;font-size:0.75rem;" type="password" placeholder="New password (8+ chars)" @bind="_resetPasswordVal" />
+                                                        <button class="btn-primary" style="width:auto;padding:5px 10px;font-size:0.74rem;" @onclick="() => SubmitResetPasswordAsync(u)">Set</button>
+                                                        <button class="btn-secondary btn-xs" @onclick="() => _resetUserId = null">Cancel</button>
+                                                    </div>
+                                                }
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </div>
+
+                <!-- Active Sessions Table -->
+                <div class="admin-panel" style="margin-top:16px;">
+                    <div class="admin-panel-hdr">
+                        <div>
+                            <h2>Active Server-Side Sessions (@_sessions.Count)</h2>
+                            <div class="admin-sub">Revocable D1 sessions — 1-click instant kick invalidates cookies immediately.</div>
+                        </div>
+                    </div>
+                    @if (_sessions.Count == 0)
+                    {
+                        <div class="admin-empty">No active sessions.</div>
+                    }
+                    else
+                    {
+                        <div class="admin-table-wrap">
+                            <table class="admin-table">
+                                <thead>
+                                    <tr>
+                                        <th>User</th>
+                                        <th>Session</th>
+                                        <th>Region / IP Hash</th>
+                                        <th>Device</th>
+                                        <th>Last Seen</th>
+                                        <th>Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var s in _sessions)
+                                    {
+                                        <tr>
+                                            <td>
+                                                <div style="font-weight:700;color:#fff;">@s.DisplayName @(s.IsCurrent ? "(You)" : "")</div>
+                                                <div class="admin-mono">@s.Email</div>
+                                            </td>
+                                            <td class="admin-mono">@(s.Id.Length >= 8 ? s.Id[..8] : s.Id)</td>
+                                            <td class="admin-mono">@($"{s.City} {s.Region}".Trim()) · @s.IpHash</td>
+                                            <td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.72rem;color:#94a3b8;" title="@s.UserAgent">@s.UserAgent</td>
+                                            <td class="admin-mono">@FormatIsoShort(s.LastSeenAt)</td>
+                                            <td>
+                                                <button class="btn-danger btn-xs" @onclick="() => RevokeSingleSessionAsync(s.Id)">Revoke</button>
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </div>
+            }
+
+            <!-- TAB 2: PUSH & ALERTS -->
+            @if (_tab == "push")
+            {
+                <div class="admin-grid-2">
+                    <div class="admin-panel">
+                        <h2>Broadcast Push Alert</h2>
+                        <div class="admin-sub" style="margin-bottom:12px;">Dispatches VAPID Web Push directly to matching subscribers and logs to D1 notifications.</div>
+                        <div class="admin-form-col">
+                            <input class="input-dark" placeholder="Title (e.g. ⚠️ Severe Weather Update)" @bind="_pushTitle" />
+                            <textarea class="input-dark" rows="3" placeholder="Alert message (concise, actionable)…" @bind="_pushMessage"></textarea>
+                            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                                <select class="input-dark" @bind="_pushChannel">
+                                    <option value="all">Channel: All Subscribers</option>
+                                    <option value="weather">Channel: Weather Alerts</option>
+                                    <option value="river">Channel: River Flow</option>
+                                    <option value="aqi">Channel: Air Quality</option>
+                                </select>
+                                <input class="input-dark" placeholder="Click Link (default /)" @bind="_pushLink" />
+                            </div>
+                            <button class="btn-primary" @onclick="SendPushBroadcastAsync" disabled="@_busy">
+                                @(_busy ? "Sending…" : "📡 Send Edge Push Broadcast")
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="admin-panel">
+                        <h2>Active Push Subscriptions (@_subscriptions.Count)</h2>
+                        <div class="admin-sub" style="margin-bottom:10px;">Redacted endpoint hosts &amp; preference bits (raw push keys hidden).</div>
+                        @if (_subscriptions.Count == 0)
+                        {
+                            <div class="admin-empty">No active push subscriptions.</div>
+                        }
+                        else
+                        {
+                            <div class="admin-table-wrap">
+                                <table class="admin-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Hash</th>
+                                            <th>Provider</th>
+                                            <th>Channels</th>
+                                            <th>Created</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var sub in _subscriptions)
+                                        {
+                                            <tr>
+                                                <td class="admin-mono">@sub.EndpointHash</td>
+                                                <td class="admin-mono">@sub.ProviderHost</td>
+                                                <td>
+                                                    @if (sub.Weather) { <span class="badge badge-green">WX</span> }
+                                                    @if (sub.River) { <span class="badge badge-sky">RVR</span> }
+                                                    @if (sub.Aqi) { <span class="badge badge-amber">AQI</span> }
+                                                </td>
+                                                <td class="admin-mono">@FormatIsoShort(sub.CreatedAt)</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                    </div>
+                </div>
+
+                <div class="admin-panel" style="margin-top:16px;">
+                    <h2>Recent Notifications Log</h2>
+                    <div class="admin-table-wrap" style="margin-top:10px;">
+                        <table class="admin-table">
+                            <thead>
+                                <tr>
+                                    <th>ID</th>
+                                    <th>Title</th>
+                                    <th>Message</th>
+                                    <th>Sent (UTC)</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var n in _overview?.RecentNotifications ?? new())
+                                {
+                                    <tr>
+                                        <td class="admin-mono">#@n.Id</td>
+                                        <td style="font-weight:800;color:#fff;">@n.Title</td>
+                                        <td style="color:#cbd5e1;font-size:0.78rem;">@n.Message</td>
+                                        <td class="admin-mono">@DateTimeOffset.FromUnixTimeMilliseconds(n.Timestamp).UtcDateTime.ToString("MM-dd HH:mm")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            }
+
+            <!-- TAB 3: CRON, AI BUDGET & FDD -->
+            @if (_tab == "cron")
+            {
+                <div class="admin-grid-2">
+                    <div class="admin-panel">
+                        <div class="admin-panel-hdr">
+                            <div>
+                                <h2>15-Min Cron &amp; AI Budget</h2>
+                                <div class="admin-sub">Idempotent weather/river/NWS evaluator + hard 25/day AI cap.</div>
+                            </div>
+                            <div class="admin-inline-actions">
+                                <button class="btn-secondary" @onclick="() => TriggerCronAsync(true)" disabled="@_busy">🔍 Dry-Run</button>
+                                <button class="btn-primary" style="width:auto;" @onclick="() => TriggerCronAsync(false)" disabled="@_busy">▶ Run Now</button>
+                            </div>
+                        </div>
+
+                        @if (_overview?.CronState is { } cs)
+                        {
+                            var pct = Math.Min(100, (int)Math.Round(cs.AiCallsToday * 100.0 / Math.Max(1, cs.MaxDailyAiCalls)));
+                            <div class="admin-kv-grid" style="margin-top:12px;">
+                                <div class="kv-item"><span>Last Run</span><strong>@FormatIsoShort(cs.LastRunAt)</strong></div>
+                                <div class="kv-item"><span>Status / Latency</span><strong>@(cs.LastRunStatus ?? "idle") · @(cs.LastRunMs.HasValue ? $"{cs.LastRunMs}ms" : "--")</strong></div>
+                                <div class="kv-item"><span>Last FDD Date</span><strong>@(cs.LastFddDate ?? "--")</strong></div>
+                                <div class="kv-item"><span>Morning Briefing</span><strong>@(cs.DailyForecastSentDate ?? "--")</strong></div>
+                                <div class="kv-item"><span>High Wind Sent</span><strong>@(cs.LastHighWindDate ?? "--")</strong></div>
+                                <div class="kv-item"><span>High River Sent</span><strong>@(cs.LastHighRiverDate ?? "--")</strong></div>
+                            </div>
+                            <div style="margin-top:12px;">
+                                <div style="display:flex;justify-content:space-between;font-size:0.74rem;color:#94a3b8;margin-bottom:4px;">
+                                    <span>Workers AI Daily Budget (@cs.AiBudgetDate)</span>
+                                    <span class="admin-mono">@cs.AiCallsToday / @cs.MaxDailyAiCalls</span>
+                                </div>
+                                <div class="progress-track"><div class="progress-fill" style="width:@(pct)%;"></div></div>
+                            </div>
+                        }
+
+                        @if (_lastCronResult is not null)
+                        {
+                            <div class="intel-card" style="margin-top:14px;border-color:rgba(56,189,248,0.45);">
+                                <div class="intel-hdr">
+                                    <span class="intel-title">@(_lastCronResult.DryRun ? "🔍 Dry-Run Diagnostics" : "▶ Live Cron Execution")</span>
+                                    <span class="badge @(_lastCronResult.Ok ? "badge-green" : "badge-red")">@(_lastCronResult.Ok ? $"OK · {_lastCronResult.DurationMs}ms" : "ERROR")</span>
+                                </div>
+                                @if (_lastCronResult.Conditions is { } cond)
+                                {
+                                    <div class="admin-mono" style="margin-top:8px;color:#cbd5e1;">
+                                        Temp: @cond.TempF°F · Gust: @cond.GustMph mph · River: @(cond.RiverCfs?.ToString("N0") ?? "--") CFS (@(cond.RiverStageFt?.ToString("0.00") ?? "--") ft) · Active NWS: @cond.ActiveNwsCount
+                                    </div>
+                                }
+                                @if (_lastCronResult.Fdd is { } fddRes)
+                                {
+                                    <div class="admin-mono" style="margin-top:4px;color:#7dd3fc;">
+                                        FDD (@fddRes.ObsDate): @fddRes.Action @(fddRes.CumulativeFdd.HasValue ? $"· Cum {fddRes.CumulativeFdd:0.0}" : "")
+                                    </div>
+                                }
+                                <div style="display:flex;flex-direction:column;gap:4px;margin-top:8px;">
+                                    @foreach (var d in _lastCronResult.Decisions)
+                                    {
+                                        <div style="display:flex;justify-content:space-between;font-size:0.74rem;">
+                                            <span class="admin-mono" style="color:#fff;">@d.Rule</span>
+                                            <span class="badge @(d.Status == "sent" || d.Status == "would_send" ? "badge-amber" : "badge-sky")">@d.Status</span>
+                                            <span style="color:#94a3b8;">@d.Detail</span>
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    </div>
+
+                    <div class="admin-panel">
+                        <h2>D1 Stale-Data Pruner</h2>
+                        <div class="admin-sub" style="margin-bottom:12px;">Reclaim storage from aged analytics, notifications, revoked sessions, and audit logs.</div>
+                        <div class="admin-form-col">
+                            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+                                <div>
+                                    <label class="admin-field-lbl">Analytics (days)</label>
+                                    <input class="input-dark" type="number" min="1" max="365" @bind="_pruneAnalyticsDays" />
+                                </div>
+                                <div>
+                                    <label class="admin-field-lbl">Notifs (days)</label>
+                                    <input class="input-dark" type="number" min="1" max="365" @bind="_pruneNotifDays" />
+                                </div>
+                                <div>
+                                    <label class="admin-field-lbl">Audit (days)</label>
+                                    <input class="input-dark" type="number" min="7" max="365" @bind="_pruneAuditDays" />
+                                </div>
+                            </div>
+                            <div style="display:flex;gap:8px;">
+                                <button class="btn-secondary" style="flex:1;" @onclick="() => RunPruneAsync(true)" disabled="@_busy">Preview Counts</button>
+                                <button class="btn-danger" style="flex:1;padding:10px;" @onclick="() => RunPruneAsync(false)" disabled="@_busy">Prune Stale Rows</button>
+                            </div>
+                            @if (_lastPruneResult is not null)
+                            {
+                                var counts = _lastPruneResult.DryRun ? _lastPruneResult.WouldDelete : _lastPruneResult.Deleted;
+                                <div class="intel-card" style="margin-top:6px;">
+                                    <div class="intel-title">@(_lastPruneResult.DryRun ? "Dry-Run Preview" : "Prune Completed")</div>
+                                    @if (counts is not null)
+                                    {
+                                        <div class="admin-mono" style="margin-top:6px;">
+                                            Analytics: @counts.Analytics · Notifications: @counts.Notifications · Sessions: @counts.Sessions · Audit: @(counts.AuditLog + counts.AuditLogSnake) · RateLimits: @(counts.RateLimits + counts.RateLimitsSnake)
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Daily FDD Ice Tracker Table -->
+                <div class="admin-panel" style="margin-top:16px;">
+                    <h2>🧊 Daily FDD Ice Tracker (Recent 14 Days)</h2>
+                    <div class="admin-table-wrap" style="margin-top:10px;">
+                        <table class="admin-table">
+                            <thead>
+                                <tr>
+                                    <th>Date</th>
+                                    <th>Mean Temp (°F)</th>
+                                    <th>FDD Delta</th>
+                                    <th>Cumulative FDD</th>
+                                    <th>Updated</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var f in _overview?.FddRecent ?? new())
+                                {
+                                    <tr>
+                                        <td class="admin-mono">@f.ObsDate</td>
+                                        <td class="admin-mono">@f.MeanTempF.ToString("0.0")°F</td>
+                                        <td class="admin-mono" style="color:@(f.FddDelta >= 0 ? "#38bdf8" : "#fbbf24");">@(f.FddDelta >= 0 ? $"+{f.FddDelta:0.0}" : $"{f.FddDelta:0.0}")</td>
+                                        <td class="admin-mono" style="font-weight:800;color:#fff;">@f.CumulativeFdd.ToString("0.0")</td>
+                                        <td class="admin-mono">@FormatIsoShort(f.UpdatedAt)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            }
+
+            <!-- TAB 4: ANALYTICS & AUDIT -->
+            @if (_tab == "analytics")
+            {
+                <div class="admin-grid-2">
+                    <div class="admin-panel">
+                        <h2>Zero-PII Edge Analytics</h2>
+                        <div class="admin-sub" style="margin-bottom:10px;">Hashed daily IP aggregates &amp; Web Vitals — zero raw IPs stored or returned.</div>
+                        @if (_overview?.AnalyticsSummary is { } an)
+                        {
+                            <div class="admin-kv-grid">
+                                <div class="kv-item"><span>Loads (24h)</span><strong>@an.Loads24h</strong></div>
+                                <div class="kv-item"><span>PWA Standalone</span><strong>@an.PwaLoads24h</strong></div>
+                                <div class="kv-item"><span>Unique Daily Hashes</span><strong>@an.UniqueVisitors24h</strong></div>
+                                <div class="kv-item"><span>Avg Latency</span><strong>@(an.AvgLatencyMs.HasValue ? $"{an.AvgLatencyMs:0}ms" : "--")</strong></div>
+                                <div class="kv-item"><span>Avg TTFB</span><strong>@(an.AvgTtfbMs.HasValue ? $"{an.AvgTtfbMs:0}ms" : "--")</strong></div>
+                                <div class="kv-item"><span>Avg FCP</span><strong>@(an.AvgFcpMs.HasValue ? $"{an.AvgFcpMs:0}ms" : "--")</strong></div>
+                            </div>
+
+                            <div style="margin-top:14px;">
+                                <div class="intel-title" style="margin-bottom:6px;">Top Edge Regions (7d)</div>
+                                @foreach (var reg in an.TopRegions7d)
+                                {
+                                    <div class="day-row">
+                                        <span>@reg.City@(string.IsNullOrEmpty(reg.Region) ? "" : $", {reg.Region}") (@reg.Country)</span>
+                                        <span class="badge badge-sky">@reg.Hits</span>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+
+                    <div class="admin-panel">
+                        <h2>Runtime Secret Health</h2>
+                        <div class="admin-sub" style="margin-bottom:10px;">Verification flags only — secret values are never exposed over any API.</div>
+                        @if (_overview?.Runtime?.SecretsConfigured is { } sec)
+                        {
+                            <div class="admin-kv-grid">
+                                <div class="kv-item"><span>SESSION_SECRET</span><span class="badge @(sec.SessionSecret ? "badge-green" : "badge-red")">@(sec.SessionSecret ? "BOUND" : "MISSING")</span></div>
+                                <div class="kv-item"><span>ADMIN_SECRET</span><span class="badge @(sec.AdminSecret ? "badge-green" : "badge-red")">@(sec.AdminSecret ? "BOUND" : "MISSING")</span></div>
+                                <div class="kv-item"><span>CRON_SECRET</span><span class="badge @(sec.CronSecret ? "badge-green" : "badge-red")">@(sec.CronSecret ? "BOUND" : "MISSING")</span></div>
+                                <div class="kv-item"><span>IP_SALT</span><span class="badge @(sec.IpSalt ? "badge-green" : "badge-red")">@(sec.IpSalt ? "BOUND" : "MISSING")</span></div>
+                                <div class="kv-item"><span>VAPID_PUBLIC_KEY</span><span class="badge @(sec.VapidPublic ? "badge-green" : "badge-amber")">@(sec.VapidPublic ? "BOUND" : "DEFAULT")</span></div>
+                                <div class="kv-item"><span>VAPID_PRIVATE_KEY</span><span class="badge @(sec.VapidPrivate ? "badge-green" : "badge-red")">@(sec.VapidPrivate ? "BOUND" : "MISSING")</span></div>
+                            </div>
+                        }
+                    </div>
+                </div>
+
+                <div class="admin-panel" style="margin-top:16px;">
+                    <h2>🛡️ Auth &amp; Admin Audit Log (Recent 40)</h2>
+                    <div class="admin-table-wrap" style="margin-top:10px;">
+                        <table class="admin-table">
+                            <thead>
+                                <tr>
+                                    <th>Time (UTC)</th>
+                                    <th>Event</th>
+                                    <th>Actor</th>
+                                    <th>Target</th>
+                                    <th>Detail</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var ev in _overview?.RecentAuditLog ?? new())
+                                {
+                                    <tr>
+                                        <td class="admin-mono">@FormatIsoShort(ev.Timestamp)</td>
+                                        <td>
+                                            <span class="badge @(ev.Success == 1 ? "badge-green" : "badge-red")">@ev.EventType</span>
+                                        </td>
+                                        <td class="admin-mono">@(ev.ActorEmail ?? ev.ActorType)</td>
+                                        <td class="admin-mono">@(ev.TargetEmail ?? "--")</td>
+                                        <td style="font-size:0.74rem;color:#cbd5e1;">@ev.Detail</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    private bool _checkingAuth = true;
+    private bool _authorized;
+    private bool _busy;
+    private string _tab = "users";
+    private string _authMode = "account";
+
+    private string _loginEmail = "";
+    private string _loginPassword = "";
+    private string _bearerInput = "";
+    private bool _authBusy;
+    private string? _authError;
+
+    private string? _toast;
+    private bool _toastIsError;
+
+    private AdminOverviewResponse? _overview;
+    private List<AdminUserRow> _users = new();
+    private List<AdminSessionRow> _sessions = new();
+    private List<AdminSubscriptionRow> _subscriptions = new();
+
+    private string _userFilter = "";
+    private bool _showCreateUser;
+    private string _newDisplayName = "";
+    private string _newEmail = "";
+    private string _newPassword = "";
+    private string _newRole = "user";
+
+    private string? _resetUserId;
+    private string _resetPasswordVal = "";
+
+    private string _pushTitle = "";
+    private string _pushMessage = "";
+    private string _pushChannel = "all";
+    private string _pushLink = "/";
+
+    private AdminCronRunResult? _lastCronResult;
+    private int _pruneAnalyticsDays = 30;
+    private int _pruneNotifDays = 30;
+    private int _pruneAuditDays = 90;
+    private AdminPruneResult? _lastPruneResult;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await AppState.RefreshAuthAsync();
+        await TryLoadAuthorizedAsync();
+        _checkingAuth = false;
+    }
+
+    private async Task TryLoadAuthorizedAsync()
+    {
+        var ov = await AdminApi.GetOverviewAsync();
+        if (ov.Ok && ov.Data is not null)
+        {
+            _overview = ov.Data;
+            _authorized = true;
+            await LoadActiveTabDataAsync();
+        }
+        else
+        {
+            _authorized = false;
+        }
+    }
+
+    private async Task LoginAdminAccountAsync()
+    {
+        _authBusy = true;
+        _authError = null;
+        var res = await AppState.LoginAsync(_loginEmail, _loginPassword);
+        if (!res.Ok)
+        {
+            _authError = res.Error ?? "Sign-in failed.";
+            _authBusy = false;
+            return;
+        }
+        _loginPassword = "";
+        AdminApi.ClearBearerSecret();
+        var ov = await AdminApi.GetOverviewAsync();
+        _authBusy = false;
+        if (ov.Ok && ov.Data is not null)
+        {
+            _overview = ov.Data;
+            _authorized = true;
+            await LoadActiveTabDataAsync();
+        }
+        else
+        {
+            _authError = ov.Error ?? "This account does not have admin privileges.";
+        }
+    }
+
+    private async Task UnlockWithBearerAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_bearerInput))
+        {
+            _authError = "Enter your ADMIN_SECRET operator key.";
+            return;
+        }
+        _authBusy = true;
+        _authError = null;
+        AdminApi.SetBearerSecret(_bearerInput);
+        var ov = await AdminApi.GetOverviewAsync();
+        _authBusy = false;
+        if (ov.Ok && ov.Data is not null)
+        {
+            _bearerInput = "";
+            _overview = ov.Data;
+            _authorized = true;
+            await LoadActiveTabDataAsync();
+        }
+        else
+        {
+            AdminApi.ClearBearerSecret();
+            _authError = ov.Error ?? "Invalid operator key.";
+        }
+    }
+
+    private async Task LockOrLogoutAsync()
+    {
+        if (AdminApi.HasBearerSecret)
+        {
+            AdminApi.ClearBearerSecret();
+        }
+        else
+        {
+            await AppState.LogoutAsync();
+        }
+        _authorized = false;
+        _overview = null;
+        _users.Clear();
+        _sessions.Clear();
+        _subscriptions.Clear();
+    }
+
+    private async Task RefreshAllAsync()
+    {
+        _busy = true;
+        var ov = await AdminApi.GetOverviewAsync();
+        if (ov.Ok && ov.Data is not null)
+        {
+            _overview = ov.Data;
+            await LoadActiveTabDataAsync();
+        }
+        else
+        {
+            ShowToast(ov.Error ?? "Failed to refresh overview.", true);
+        }
+        _busy = false;
+    }
+
+    private async Task SwitchTabAsync(string tab)
+    {
+        _tab = tab;
+        await LoadActiveTabDataAsync();
+    }
+
+    private async Task LoadActiveTabDataAsync()
+    {
+        if (_tab == "users")
+        {
+            await LoadUsersAsync();
+            var sess = await AdminApi.GetSessionsAsync();
+            if (sess.Ok && sess.Data is not null) _sessions = sess.Data.Sessions;
+        }
+        else if (_tab == "push")
+        {
+            var subs = await AdminApi.GetSubscriptionsAsync();
+            if (subs.Ok && subs.Data is not null) _subscriptions = subs.Data.Subscriptions;
+        }
+    }
+
+    private async Task LoadUsersAsync()
+    {
+        var res = await AdminApi.GetUsersAsync(_userFilter);
+        if (res.Ok && res.Data is not null) _users = res.Data.Users;
+        else ShowToast(res.Error ?? "Failed to load users.", true);
+    }
+
+    private async Task CreateUserAsync()
+    {
+        _busy = true;
+        var res = await AdminApi.CreateUserAsync(_newEmail, _newDisplayName, _newPassword, _newRole);
+        _busy = false;
+        if (!res.Ok)
+        {
+            ShowToast(res.Error ?? "User creation failed.", true);
+            return;
+        }
+        _newDisplayName = "";
+        _newEmail = "";
+        _newPassword = "";
+        _showCreateUser = false;
+        ShowToast("Account provisioned successfully.", false);
+        await RefreshAllAsync();
+    }
+
+    private async Task ToggleRoleAsync(AdminUserRow u)
+    {
+        var nextRole = u.Role == "admin" ? "user" : "admin";
+        var res = await AdminApi.UpdateUserAsync(u.Id, role: nextRole);
+        if (!res.Ok) ShowToast(res.Error ?? "Role update failed.", true);
+        else { ShowToast($"{u.Email} role updated to {nextRole}.", false); await RefreshAllAsync(); }
+    }
+
+    private async Task ToggleDisabledAsync(AdminUserRow u)
+    {
+        var next = !u.IsDisabled;
+        var res = await AdminApi.UpdateUserAsync(u.Id, isDisabled: next);
+        if (!res.Ok) ShowToast(res.Error ?? "Status update failed.", true);
+        else { ShowToast($"{u.Email} {(next ? "disabled & sessions revoked" : "re-enabled")}.", false); await RefreshAllAsync(); }
+    }
+
+    private async Task UnlockUserAsync(AdminUserRow u)
+    {
+        var res = await AdminApi.UpdateUserAsync(u.Id, unlock: true);
+        if (!res.Ok) ShowToast(res.Error ?? "Unlock failed.", true);
+        else { ShowToast($"{u.Email} unlocked.", false); await RefreshAllAsync(); }
+    }
+
+    private async Task RevokeAllUserSessionsAsync(AdminUserRow u)
+    {
+        var res = await AdminApi.RevokeUserSessionsAsync(u.Id);
+        if (!res.Ok) ShowToast(res.Error ?? "Revoke failed.", true);
+        else { ShowToast($"Revoked {res.Data?.RevokedCount ?? 0} session(s) for {u.Email}.", false); await RefreshAllAsync(); }
+    }
+
+    private void StartResetPassword(AdminUserRow u)
+    {
+        _resetUserId = _resetUserId == u.Id ? null : u.Id;
+        _resetPasswordVal = "";
+    }
+
+    private async Task SubmitResetPasswordAsync(AdminUserRow u)
+    {
+        var res = await AdminApi.ResetUserPasswordAsync(u.Id, _resetPasswordVal);
+        if (!res.Ok) ShowToast(res.Error ?? "Password reset failed.", true);
+        else
+        {
+            _resetUserId = null;
+            _resetPasswordVal = "";
+            ShowToast($"Password reset & sessions revoked for {u.Email}.", false);
+            await RefreshAllAsync();
+        }
+    }
+
+    private async Task DeleteUserAsync(AdminUserRow u)
+    {
+        var res = await AdminApi.DeleteUserAsync(u.Id);
+        if (!res.Ok) ShowToast(res.Error ?? "Delete failed.", true);
+        else { ShowToast($"Deleted user {u.Email}.", false); await RefreshAllAsync(); }
+    }
+
+    private async Task RevokeSingleSessionAsync(string sid)
+    {
+        var res = await AdminApi.RevokeSessionAsync(sid);
+        if (!res.Ok) ShowToast(res.Error ?? "Session revoke failed.", true);
+        else { ShowToast($"Revoked session {sid[..Math.Min(8, sid.Length)]}.", false); await RefreshAllAsync(); }
+    }
+
+    private async Task SendPushBroadcastAsync()
+    {
+        _busy = true;
+        var res = await AdminApi.BroadcastPushAsync(_pushTitle, _pushMessage, _pushChannel, _pushLink);
+        _busy = false;
+        if (!res.Ok || res.Data is null)
+        {
+            ShowToast(res.Error ?? "Push broadcast failed.", true);
+            return;
+        }
+        _pushTitle = "";
+        _pushMessage = "";
+        ShowToast($"Push delivered to {res.Data.Sent}/{res.Data.TotalTargeted} subscribers (pruned {res.Data.PrunedGone} stale).", false);
+        await RefreshAllAsync();
+    }
+
+    private async Task TriggerCronAsync(bool dryRun)
+    {
+        _busy = true;
+        var res = await AdminApi.RunCronAsync(dryRun);
+        _busy = false;
+        if (!res.Ok || res.Data is null)
+        {
+            ShowToast(res.Error ?? "Cron run failed.", true);
+            return;
+        }
+        _lastCronResult = res.Data;
+        ShowToast(dryRun ? $"Dry-run completed in {res.Data.DurationMs}ms." : $"Live cron completed in {res.Data.DurationMs}ms.", false);
+        await RefreshAllAsync();
+    }
+
+    private async Task RunPruneAsync(bool dryRun)
+    {
+        _busy = true;
+        var res = await AdminApi.PruneAsync(_pruneAnalyticsDays, _pruneNotifDays, _pruneAuditDays, dryRun);
+        _busy = false;
+        if (!res.Ok || res.Data is null)
+        {
+            ShowToast(res.Error ?? "Prune operation failed.", true);
+            return;
+        }
+        _lastPruneResult = res.Data;
+        ShowToast(dryRun ? "Prune preview ready." : "Stale D1 rows pruned.", false);
+        if (!dryRun) await RefreshAllAsync();
+    }
+
+    private void ShowToast(string msg, bool isError)
+    {
+        _toast = msg;
+        _toastIsError = isError;
+    }
+
+    private static string FormatIsoShort(string? iso)
+    {
+        if (string.IsNullOrWhiteSpace(iso)) return "--";
+        return DateTimeOffset.TryParse(iso, out var dt) ? dt.UtcDateTime.ToString("MM-dd HH:mm") : iso;
+    }
+}

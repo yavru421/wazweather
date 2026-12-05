@@ -1,117 +1,77 @@
-// sw.js — WaZWeather Minimal Service Worker (PWA installability only)
-// No push subscription endpoints exist on standalone — all push logic gracefully silenced.
+// sw.js — WaZWeather v6 Service Worker (Offline Shell + Web Push)
 
-const CACHE_NAME = 'wazweather-v3';
-const STATIC_ASSETS = [
-  '/',
-  '/index.html',
-  '/manifest.webmanifest',
-  '/js/telemetry.js',
-  '/metropolis-taskbar.mjs'
-];
+const CACHE_NAME = "wazweather-v6-1";
+const SHELL_ASSETS = ["/", "/index.html", "/manifest.webmanifest", "/css/waz.css", "/icon-192.png"];
 
-self.addEventListener('install', event => {
+self.addEventListener("install", (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => {
-      return cache.addAll(STATIC_ASSETS).catch(() => {
-        // Silently ignore cache failures (network-first anyway)
-      });
-    })
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS).catch(() => {}))
   );
 });
 
-self.addEventListener('activate', event => {
+self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then(keys =>
-      Promise.all(
-        keys
-          .filter(key => key !== CACHE_NAME)
-          .map(key => caches.delete(key))
-      )
-    ).then(() => self.clients.claim())
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
 });
 
-// Network-first strategy: always try network, fall back to cache for HTML
-self.addEventListener('fetch', event => {
+self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-
-  // Skip non-GET and cross-origin API requests — let them go through directly
-  if (event.request.method !== 'GET') return;
-  if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/') || 
-      url.pathname === '/subscribe' || 
-      url.pathname === '/unsubscribe' || 
-      url.pathname === '/check-weather' ||
-      url.pathname === '/telemetry') {
-    return;
-  }
+  if (event.request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith("/api/") || url.pathname === "/subscribe" || url.pathname === "/unsubscribe" || url.pathname === "/check-weather") return;
 
   event.respondWith(
     fetch(event.request)
-      .then(response => {
-        // Cache successful same-origin responses
-        if (response && response.status === 200) {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
+      .then((resp) => {
+        if (resp && resp.status === 200 && !resp.redirected) {
+          const clone = resp.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(event.request, clone));
         }
-        return response;
+        return resp;
       })
-      .catch(() => {
-        // Offline fallback: serve from cache
-        return caches.match(event.request).then(cached => {
-          return cached || caches.match('/index.html');
-        });
-      })
+      .catch(() => caches.match(event.request).then((c) => c || caches.match("/index.html")))
   );
 });
 
-// Push notification handler — supports both payload and payloadless fallback
-self.addEventListener('push', event => {
-  event.waitUntil((async () => {
-    let title = 'WaZWeather Alert';
-    let body = 'New weather update available.';
-    
-    if (event.data) {
-      try {
-        const data = event.data.json();
-        title = data.title || title;
-        body = data.body || data.message || body;
-      } catch (e) {
-        // Fallback if data is not JSON
-        const text = event.data.text();
-        if (text) body = text;
-      }
-    } else {
-      // Fetch latest notification
-      try {
-        const res = await fetch('/api/latest-notification');
-        if (res.ok) {
-          const data = await res.json();
-          title = data.title || title;
-          body = data.message || data.body || body;
-        }
-      } catch (e) {
-        console.error('Failed to fetch latest notification:', e);
-      }
-    }
-    
-    await self.registration.showNotification(title, {
-      body: body,
-      icon: '/icon-192.png',
-      badge: '/icon-192.png',
-      tag: 'wazweather-alert',
-      renotify: true
-    });
-  })());
-});
-
-self.addEventListener('notificationclick', event => {
-  event.notification.close();
+self.addEventListener("push", (event) => {
   event.waitUntil(
-    clients.openWindow('/')
+    (async () => {
+      let title = "WaZWeather Alert";
+      let body = "New local weather update available.";
+      if (event.data) {
+        try {
+          const d = event.data.json();
+          title = d.title || title;
+          body = d.body || d.message || body;
+        } catch {
+          body = event.data.text() || body;
+        }
+      } else {
+        try {
+          const res = await fetch("/api/latest-notification");
+          if (res.ok) {
+            const d = await res.json();
+            title = d.title || title;
+            body = d.body || d.message || body;
+          }
+        } catch {}
+      }
+      await self.registration.showNotification(title, {
+        body,
+        icon: "/icon-192.png",
+        badge: "/icon-192.png",
+        tag: "wazweather-v6-alert",
+        renotify: true,
+      });
+    })()
   );
 });
 
-
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil(clients.openWindow("/"));
+});
