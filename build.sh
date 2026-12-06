@@ -1,4 +1,10 @@
 #!/bin/bash
+BUILD_VERSION=$(date -u +"%Y%m%d-%H%M%S")
+echo "Stamping APP_BUILD_VERSION = ${BUILD_VERSION}..."
+sed -i "s/const APP_BUILD_VERSION = \"[^\"]*\"/const APP_BUILD_VERSION = \"${BUILD_VERSION}\"/g" ./worker.js
+sed -i "s/const APP_BUILD_VERSION = \"[^\"]*\"/const APP_BUILD_VERSION = \"${BUILD_VERSION}\"/g" ./wwwroot/sw.js
+sed -i "s/<meta name=\"waz-build\" content=\"[^\"]*\" \/>/<meta name=\"waz-build\" content=\"${BUILD_VERSION}\" \/>/g" ./wwwroot/index.html
+
 echo "Installing .NET SDK 10.0..."
 ./dotnet-install.sh -c 10.0 -InstallDir ./dotnet
 chmod -R +x ./dotnet/

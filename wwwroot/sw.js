@@ -1,7 +1,19 @@
-// sw.js — WaZWeather v6 Service Worker (Offline Shell + Web Push)
+// sw.js — WaZWeather v6 Service Worker (Offline Shell + Forced Updates + Web Push)
 
-const CACHE_NAME = "wazweather-v6-1";
+const APP_BUILD_VERSION = "20261205-135500";
+const CACHE_NAME = "wazweather-" + APP_BUILD_VERSION;
 const SHELL_ASSETS = ["/", "/index.html", "/manifest.webmanifest", "/css/waz.css", "/icon-192.png"];
+
+self.addEventListener("message", (event) => {
+  if (!event.data) return;
+  if (event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  } else if (event.data.type === "NUKE_CACHES") {
+    event.waitUntil(
+      caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+    );
+  }
+});
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();

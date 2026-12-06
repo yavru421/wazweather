@@ -6,34 +6,46 @@ const FRAME_OFFSETS = [55, 50, 45, 40, 35, 30, 25, 20, 15, 10, 5, 0];
 let map = null;
 let dotNetRef = null;
 let firstSymbolId = null;
+let styleReady = false;
+let pendingSbw = null;
+let pendingLsr = null;
 let currentLayer = "radar"; // radar | velocity | ir
 let currentNexrad = "GRB";
+let currentLat = 44.3936;
+let currentLon = -89.8173;
 let currentFrame = 11;
 let isPlaying = true;
 let playTimer = null;
+let autoRefreshTimer = null;
+let visibilityHandler = null;
 let playIntervalMs = 550;
 let activeMarker = null;
 let pinMarker = null;
 let flowWorker = null;
 let showSbw = true;
 let showLsr = true;
+let tileEpoch = Math.floor(Date.now() / 300000);
 
 function getRadarUrl(minsAgo) {
   const suffix = minsAgo === 0 ? "" : `-m${minsAgo}m`;
-  return `${IEM_BASE}/nexrad-n0q${suffix}-900913/{z}/{x}/{y}.png`;
+  return `${IEM_BASE}/nexrad-n0q${suffix}-900913/{z}/{x}/{y}.png?t=${tileEpoch}`;
 }
 
 function getVelocityUrl(siteCode) {
-  return `${IEM_BASE}/ridge::${siteCode}-N0U-0/{z}/{x}/{y}.png`;
+  return `${IEM_BASE}/ridge::${siteCode}-N0U-0/{z}/{x}/{y}.png?t=${tileEpoch}`;
 }
 
 function getIrUrl() {
-  return `${IEM_BASE}/goes_east_conus_ch13/{z}/{x}/{y}.png`;
+  return `${IEM_BASE}/goes_east_conus_ch13/{z}/{x}/{y}.png?t=${tileEpoch}`;
 }
 
 export function initMap(containerId, lat, lon, nexradCode, netRef) {
   dotNetRef = netRef;
   currentNexrad = nexradCode || "GRB";
+  currentLat = lat;
+  currentLon = lon;
+  styleReady = false;
+  tileEpoch = Math.floor(Date.now() / 300000);
 
   if (map) {
     try { map.remove(); } catch {}
@@ -50,6 +62,7 @@ export function initMap(containerId, lat, lon, nexradCode, netRef) {
   });
 
   map.on("load", () => {
+    styleReady = true;
     const layers = map.getStyle().layers || [];
     const symbolLayer = layers.find((l) => l.type === "symbol");
     firstSymbolId = symbolLayer ? symbolLayer.id : undefined;
@@ -186,9 +199,62 @@ export function initMap(containerId, lat, lon, nexradCode, netRef) {
       }
     });
 
+    // Apply any overlays that arrived before map finished loading
+    if (pendingSbw || pendingLsr) {
+      updateOverlays(pendingSbw, pendingLsr);
+    }
+    setOverlayVisibility(showSbw, showLsr);
+
+    // Ensure WebGL canvas fits viewport on iOS Safari PWA launch and starts animating immediately
+    map.resize();
+    setTimeout(() => { if (map) map.resize(); }, 250);
+
+    isPlaying = true;
+    setFrame(currentFrame);
     startLoop();
-    runOpticalFlow(lat, lon, false);
+    runOpticalFlow(currentLat, currentLon, false);
+    startAutoRefresh();
   });
+}
+
+function startAutoRefresh() {
+  if (autoRefreshTimer) clearInterval(autoRefreshTimer);
+  autoRefreshTimer = setInterval(() => {
+    if (document.visibilityState === "visible") {
+      refreshRadarTiles();
+      if (dotNetRef) dotNetRef.invokeMethodAsync("OnAutoRefreshTick").catch(() => {});
+    }
+  }, 5 * 60 * 1000);
+
+  if (visibilityHandler) {
+    document.removeEventListener("visibilitychange", visibilityHandler);
+  }
+  visibilityHandler = () => {
+    if (document.visibilityState === "visible") {
+      if (map) map.resize();
+      refreshRadarTiles();
+      if (isPlaying && !playTimer) startLoop();
+      if (dotNetRef) dotNetRef.invokeMethodAsync("OnAutoRefreshTick").catch(() => {});
+    }
+  };
+  document.addEventListener("visibilitychange", visibilityHandler);
+}
+
+export function refreshRadarTiles() {
+  if (!map || !styleReady) return;
+  const nextEpoch = Math.floor(Date.now() / 300000);
+  if (nextEpoch !== tileEpoch) {
+    tileEpoch = nextEpoch;
+    FRAME_OFFSETS.forEach((mins, idx) => {
+      const src = map.getSource(`iem-radar-src-${idx}`);
+      if (src && src.setTiles) src.setTiles([getRadarUrl(mins)]);
+    });
+    const velSrc = map.getSource("iem-vel-src");
+    if (velSrc && velSrc.setTiles) velSrc.setTiles([getVelocityUrl(currentNexrad)]);
+    const irSrc = map.getSource("iem-ir-src");
+    if (irSrc && irSrc.setTiles) irSrc.setTiles([getIrUrl()]);
+  }
+  runOpticalFlow(currentLat, currentLon, false);
 }
 
 function createDotMarker(color, size) {
@@ -216,6 +282,8 @@ export function clearPin() {
 }
 
 export function flyToLocation(lat, lon, nexradCode) {
+  currentLat = lat;
+  currentLon = lon;
   if (!map) return;
   if (nexradCode && nexradCode !== currentNexrad) {
     currentNexrad = nexradCode;
@@ -231,16 +299,18 @@ export function flyToLocation(lat, lon, nexradCode) {
 }
 
 export function updateOverlays(sbwGeoJson, lsrGeoJson) {
-  if (!map || !map.isStyleLoaded()) return;
+  pendingSbw = sbwGeoJson ?? pendingSbw;
+  pendingLsr = lsrGeoJson ?? pendingLsr;
+  if (!map || !styleReady) return;
   const sbw = map.getSource("sbw-src");
-  if (sbw && sbwGeoJson) sbw.setData(sbwGeoJson);
+  if (sbw && pendingSbw) sbw.setData(pendingSbw);
   const lsr = map.getSource("lsr-src");
-  if (lsr && lsrGeoJson) lsr.setData(lsrGeoJson);
+  if (lsr && pendingLsr) lsr.setData(pendingLsr);
 }
 
 export function setLayerMode(mode) {
   currentLayer = mode;
-  if (!map || !map.isStyleLoaded()) return;
+  if (!map || !styleReady) return;
 
   FRAME_OFFSETS.forEach((_, idx) => {
     const op = mode === "radar" && idx === currentFrame ? 0.78 : 0;
@@ -259,7 +329,7 @@ export function setLayerMode(mode) {
 export function setOverlayVisibility(sbwVisible, lsrVisible) {
   showSbw = sbwVisible;
   showLsr = lsrVisible;
-  if (!map || !map.isStyleLoaded()) return;
+  if (!map || !styleReady) return;
   const sbwVis = showSbw ? "visible" : "none";
   const lsrVis = showLsr ? "visible" : "none";
   if (map.getLayer("sbw-fill")) map.setLayoutProperty("sbw-fill", "visibility", sbwVis);
@@ -269,7 +339,7 @@ export function setOverlayVisibility(sbwVisible, lsrVisible) {
 
 export function setFrame(idx) {
   currentFrame = Math.max(0, Math.min(FRAME_OFFSETS.length - 1, idx));
-  if (!map || !map.isStyleLoaded() || currentLayer !== "radar") return;
+  if (!map || !styleReady || currentLayer !== "radar") return;
   FRAME_OFFSETS.forEach((_, i) => {
     if (map.getLayer(`iem-radar-lyr-${i}`)) {
       map.setPaintProperty(`iem-radar-lyr-${i}`, "raster-opacity", i === currentFrame ? 0.78 : 0);
@@ -328,6 +398,15 @@ export function runOpticalFlow(lat, lon, isCustomPin) {
 
 export function disposeMap() {
   stopLoop();
+  if (autoRefreshTimer) {
+    clearInterval(autoRefreshTimer);
+    autoRefreshTimer = null;
+  }
+  if (visibilityHandler) {
+    document.removeEventListener("visibilitychange", visibilityHandler);
+    visibilityHandler = null;
+  }
+  styleReady = false;
   if (flowWorker) {
     flowWorker.terminate();
     flowWorker = null;

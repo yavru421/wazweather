@@ -51,12 +51,19 @@
 
     <!-- Swipeable 3-State Bottom Sheet -->
     <div class="bottom-sheet @_sheetState">
-        <div class="sheet-handle-area" @onclick="CycleSheetState">
+        <div class="sheet-handle-area"
+             @onclick="ToggleSheetPeek"
+             @ontouchstart="OnSheetTouchStart"
+             @ontouchend="OnSheetTouchEnd">
             <div class="sheet-handle"></div>
+            <span class="sheet-chevron">@(_sheetState == "peek" ? "▴ Forecast" : "▾ Close")</span>
         </div>
 
-        <!-- Always-Visible Peek Header -->
-        <div class="peek-summary" @onclick="ExpandFromPeek">
+        <!-- Always-Visible Peek Header (tap to open or collapse) -->
+        <div class="peek-summary"
+             @onclick="ToggleSheetPeek"
+             @ontouchstart="OnSheetTouchStart"
+             @ontouchend="OnSheetTouchEnd">
             @{
                 var cur = AppState.Bundle?.Weather?.Current;
                 var wmo = cur is not null ? FieldIntelCalculator.DescribeWmo(cur.WeatherCode) : (Icon: "🌤️", Label: "Loading…");
@@ -296,6 +303,7 @@
     private DotNetObjectReference<Index>? _dotNetRef;
 
     private string _sheetState = "peek"; // peek | half | full
+    private double _touchStartY;
     private string _activeTab = "now";
     private string _layerMode = "radar";
     private bool _showSbw = true;
@@ -334,10 +342,19 @@
         _pushMod = await JS.InvokeAsync<IJSObjectReference>("import", "./js/push.module.js");
         _cardMod = await JS.InvokeAsync<IJSObjectReference>("import", "./js/fieldcard.module.js");
 
+        // Start rendering & animating the radar map immediately without waiting on network bundle
+        _nearestNexrad = FieldIntelCalculator.GetNearestNexrad(AppState.ActiveLat, AppState.ActiveLon);
+        await _radarMod.InvokeVoidAsync("initMap", "waz-radar-map", AppState.ActiveLat, AppState.ActiveLon, _nearestNexrad.Code, _dotNetRef);
+
+        var prevLat = AppState.ActiveLat;
+        var prevLon = AppState.ActiveLon;
         await AppState.InitializeAsync();
         _nearestNexrad = FieldIntelCalculator.GetNearestNexrad(AppState.ActiveLat, AppState.ActiveLon);
 
-        await _radarMod.InvokeVoidAsync("initMap", "waz-radar-map", AppState.ActiveLat, AppState.ActiveLon, _nearestNexrad.Code, _dotNetRef);
+        if (Math.Abs(AppState.ActiveLat - prevLat) > 0.001 || Math.Abs(AppState.ActiveLon - prevLon) > 0.001)
+        {
+            await _radarMod.InvokeVoidAsync("flyToLocation", AppState.ActiveLat, AppState.ActiveLon, _nearestNexrad.Code);
+        }
         await SyncRadarOverlaysAsync();
 
         if (AppState.GpsAutoMode)
@@ -384,8 +401,22 @@
     }
 
     [JSInvokable]
+    public async Task OnAutoRefreshTick()
+    {
+        await AppState.LoadBundleAsync();
+        await SyncRadarOverlaysAsync();
+        StateHasChanged();
+    }
+
+    [JSInvokable]
     public void OnMapPinDropped(double lat, double lon)
     {
+        if (_sheetState != "peek")
+        {
+            _sheetState = "peek";
+            StateHasChanged();
+            return;
+        }
         _droppedPinLat = lat;
         _droppedPinLon = lon;
         StateHasChanged();
@@ -436,14 +467,35 @@
         }
     }
 
-    private void CycleSheetState()
+    private void ToggleSheetPeek()
     {
-        _sheetState = _sheetState switch { "peek" => "half", "half" => "full", _ => "peek" };
+        _sheetState = _sheetState == "peek" ? "half" : "peek";
     }
 
-    private void ExpandFromPeek()
+    private void OnSheetTouchStart(TouchEventArgs e)
     {
-        if (_sheetState == "peek") _sheetState = "half";
+        if (e.Touches is { Length: > 0 })
+        {
+            _touchStartY = e.Touches[0].ClientY;
+        }
+    }
+
+    private void OnSheetTouchEnd(TouchEventArgs e)
+    {
+        if (e.ChangedTouches is not { Length: > 0 }) return;
+        double deltaY = e.ChangedTouches[0].ClientY - _touchStartY;
+        if (deltaY > 110)
+        {
+            _sheetState = "peek";
+        }
+        else if (deltaY > 36)
+        {
+            _sheetState = _sheetState == "full" ? "half" : "peek";
+        }
+        else if (deltaY < -36)
+        {
+            _sheetState = _sheetState == "peek" ? "half" : "full";
+        }
     }
 
     private void SelectTab(string tab)

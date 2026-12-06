@@ -11,6 +11,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#070b14" />
+  <meta name="waz-build" content="20261205-135500" />
   <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
   <link href="css/waz.css" rel="stylesheet" />
   <script type="importmap"></script>
@@ -27,28 +28,172 @@
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
   <script src="_framework/blazor.webassembly#[.{fingerprint}].js"></script>
   <script>
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => {});
-    }
-    window.addEventListener("load", () => {
+    (function () {
+      const buildMeta = document.querySelector('meta[name="waz-build"]');
+      const CLIENT_BUILD = buildMeta ? buildMeta.getAttribute("content") : "unknown";
+      const isPwa = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+
+      let userUuid = null;
       try {
-        const nav = performance.getEntriesByType("navigation")[0];
-        const fcp = performance.getEntriesByName("first-contentful-paint")[0];
-        const isPwa = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
-        fetch("/api/analytics", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          keepalive: true,
-          body: JSON.stringify({
-            event_type: "page_load",
-            pwa_installed: isPwa,
+        userUuid = localStorage.getItem("waz_user_uuid");
+        if (!userUuid && crypto && crypto.randomUUID) {
+          userUuid = crypto.randomUUID();
+          localStorage.setItem("waz_user_uuid", userUuid);
+        }
+      } catch {}
+
+      function sendTelemetry(eventType, extra) {
+        try {
+          fetch("/api/analytics", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            keepalive: true,
+            body: JSON.stringify(Object.assign({
+              user_uuid: userUuid,
+              event_type: eventType,
+              pwa_installed: isPwa,
+              endpoint: "/v/" + CLIENT_BUILD
+            }, extra || {})),
+          }).catch(() => {});
+        } catch {}
+      }
+
+      let swRegistration = null;
+      let reloading = false;
+      let checking = false;
+
+      function triggerReload(reason, targetVersion) {
+        if (reloading) return;
+        reloading = true;
+        sendTelemetry("pwa_forced_update", {
+          endpoint: "/v/" + (targetVersion || CLIENT_BUILD) + "?from=" + CLIENT_BUILD + "&reason=" + reason
+        });
+        setTimeout(() => window.location.reload(), 60);
+      }
+
+      async function checkForUpdate() {
+        if (checking || reloading) return;
+        checking = true;
+        try {
+          if (swRegistration) {
+            swRegistration.update().catch(() => {});
+          }
+          const res = await fetch("/api/version", { cache: "no-store" });
+          if (res.ok) {
+            const data = await res.json();
+            if (data && data.version && data.version !== CLIENT_BUILD) {
+              const lastAttempt = sessionStorage.getItem("waz_reloaded_to");
+              if (lastAttempt !== data.version) {
+                sessionStorage.setItem("waz_reloaded_to", data.version);
+                if ("caches" in window) {
+                  const keys = await caches.keys();
+                  await Promise.all(keys.map((k) => caches.delete(k)));
+                }
+                if (swRegistration) {
+                  await swRegistration.update().catch(() => {});
+                  if (swRegistration.waiting) {
+                    swRegistration.waiting.postMessage({ type: "SKIP_WAITING" });
+                  }
+                }
+                triggerReload("edge_version", data.version);
+                return;
+              }
+            }
+          }
+        } catch {} finally {
+          checking = false;
+        }
+      }
+
+      if ("serviceWorker" in navigator) {
+        const hadController = !!navigator.serviceWorker.controller;
+        navigator.serviceWorker.addEventListener("controllerchange", () => {
+          if (hadController) {
+            triggerReload("sw_controllerchange", CLIENT_BUILD);
+          }
+        });
+
+        navigator.serviceWorker
+          .register("/sw.js", { updateViaCache: "none" })
+          .then((reg) => {
+            swRegistration = reg;
+            if (reg.waiting) {
+              reg.waiting.postMessage({ type: "SKIP_WAITING" });
+            }
+            reg.addEventListener("updatefound", () => {
+              const installing = reg.installing;
+              if (!installing) return;
+              installing.addEventListener("statechange", () => {
+                if (installing.state === "installed" && navigator.serviceWorker.controller) {
+                  installing.postMessage({ type: "SKIP_WAITING" });
+                }
+              });
+            });
+            checkForUpdate();
+          })
+          .catch(() => {
+            checkForUpdate();
+          });
+      } else {
+        checkForUpdate();
+      }
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") checkForUpdate();
+      });
+      window.addEventListener("pageshow", (e) => {
+        if (e.persisted) checkForUpdate();
+      });
+
+      // True 1-Tap Android / Desktop Chrome PWA Install Pill
+      let deferredInstallPrompt = null;
+      function showInstallPill() {
+        if (isPwa || document.getElementById("waz-install-pill")) return;
+        try { if (localStorage.getItem("waz_install_dismissed") === "1") return; } catch {}
+        const pill = document.createElement("div");
+        pill.id = "waz-install-pill";
+        pill.style.cssText = "position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:9999;display:flex;align-items:center;gap:10px;background:rgba(7,11,20,0.95);border:1px solid rgba(56,189,248,0.45);color:#f8fafc;padding:10px 14px;border-radius:999px;box-shadow:0 10px 30px rgba(0,0,0,0.5);font-family:system-ui,-apple-system,sans-serif;font-size:14px;backdrop-filter:blur(10px);";
+        pill.innerHTML = '<button id="waz-install-btn" style="background:#0ea5e9;color:#04101c;border:none;border-radius:999px;padding:7px 14px;font-weight:700;cursor:pointer;font-size:13px;">Install WaZWeather</button><button id="waz-install-close" aria-label="Dismiss" style="background:transparent;color:#94a3b8;border:none;font-size:16px;cursor:pointer;padding:2px 6px;line-height:1;">&times;</button>';
+        document.body.appendChild(pill);
+        document.getElementById("waz-install-btn").addEventListener("click", async () => {
+          if (!deferredInstallPrompt) return;
+          deferredInstallPrompt.prompt();
+          const choice = await deferredInstallPrompt.userChoice.catch(() => null);
+          sendTelemetry("pwa_install_prompt", { endpoint: "/install/" + (choice?.outcome || "unknown") });
+          deferredInstallPrompt = null;
+          pill.remove();
+        });
+        document.getElementById("waz-install-close").addEventListener("click", () => {
+          try { localStorage.setItem("waz_install_dismissed", "1"); } catch {}
+          pill.remove();
+        });
+      }
+
+      window.addEventListener("beforeinstallprompt", (e) => {
+        e.preventDefault();
+        deferredInstallPrompt = e;
+        showInstallPill();
+      });
+
+      window.addEventListener("appinstalled", () => {
+        deferredInstallPrompt = null;
+        const pill = document.getElementById("waz-install-pill");
+        if (pill) pill.remove();
+        sendTelemetry("pwa_installed_event");
+      });
+
+      window.addEventListener("load", () => {
+        try {
+          const nav = performance.getEntriesByType("navigation")[0];
+          const fcp = performance.getEntriesByName("first-contentful-paint")[0];
+          sendTelemetry("page_load", {
             latency_ms: nav ? Math.round(nav.loadEventEnd || nav.domInteractive) : null,
             web_vitals_ttfb: nav ? Math.round(nav.responseStart) : null,
             web_vitals_fcp: fcp ? Math.round(fcp.startTime) : null,
-          }),
-        }).catch(() => {});
-      } catch {}
-    });
+          });
+        } catch {}
+      });
+    })();
   </script>
 </body>
 </html>

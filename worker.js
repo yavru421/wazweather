@@ -3,6 +3,7 @@
 // Account Lockout + D1 IP Rate Limiting, CSRF Origin Enforcement, Auth Audit Log, Secured /api/admin/* API, Idempotent Cron
 
 const WORKER_VERSION = "v6.1-hardened-admin";
+const APP_BUILD_VERSION = "20261205-135500";
 const DEFAULT_LAT = 44.3936;
 const DEFAULT_LON = -89.8173;
 const DEFAULT_VAPID_PUB = "BMb36GOhjyJJzODjpDxXhmv7PZxyR-e2miXbuOakZESk83z-TgtgobvOXYIWGkgaDTREY9A5XcaXDTBfWQToHOM";
@@ -1528,6 +1529,16 @@ export default {
     const path = url.pathname;
 
     try {
+      // 0. Edge Build Version Endpoint (Zero-Cache Forced PWA Update Check)
+      if (path === "/api/version" && request.method === "GET") {
+        return jsonResponse(
+          { version: APP_BUILD_VERSION, workerVersion: WORKER_VERSION },
+          200,
+          { "Cache-Control": "no-cache, no-store, must-revalidate" },
+          true
+        );
+      }
+
       // 1. Unified Edge-Cached Telemetry Bundle
       if (path === "/api/bundle" && request.method === "GET") {
         const lat = parseFloat(url.searchParams.get("lat") || String(DEFAULT_LAT));
@@ -2100,7 +2111,17 @@ export default {
 
       // 9. Static Blazor WASM Assets + SPA Fallback
       try {
-        return await env.ASSETS.fetch(request);
+        const assetResp = await env.ASSETS.fetch(request);
+        if (path === "/sw.js" || path === "/index.html" || path === "/") {
+          const headers = new Headers(assetResp.headers);
+          headers.set("Cache-Control", "no-cache, no-store, must-revalidate");
+          return new Response(assetResp.body, {
+            status: assetResp.status,
+            statusText: assetResp.statusText,
+            headers,
+          });
+        }
+        return assetResp;
       } catch {
         return new Response("Not Found", { status: 404, headers: SECURITY_HEADERS });
       }

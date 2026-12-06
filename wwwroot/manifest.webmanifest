@@ -1,8 +1,10 @@
 {
+  "id": "/",
   "name": "WaZWeather",
   "short_name": "WaZWeather",
   "description": "Zero-Liability Architecture Weather Intel for Lake Wazeecha",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#050a06",
   "theme_color": "#050a06",
