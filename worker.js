@@ -2,8 +2,11 @@
 // Features: Edge-Cached Telemetry Bundle, Dedicated Secrets (Zero Fallbacks), PBKDF2 + Server-Side Revocable Sessions,
 // Account Lockout + D1 IP Rate Limiting, CSRF Origin Enforcement, Auth Audit Log, Secured /api/admin/* API, Idempotent Cron
 
-const WORKER_VERSION = "v6.1-hardened-admin";
-const APP_BUILD_VERSION = "20261205-135500";
+const WORKER_VERSION = "v6.2-swr-bundle";
+const APP_BUILD_VERSION = "20261205-230500";
+const BUNDLE_FRESH_MS = 3 * 60 * 1000;        // 3 min fresh window
+const BUNDLE_STALE_MAX_MS = 6 * 60 * 60 * 1000; // 6 hour stale-while-revalidate ceiling
+const UPSTREAM_TIMEOUT_MS = 4500;             // hard ceiling per upstream fetch
 const DEFAULT_LAT = 44.3936;
 const DEFAULT_LON = -89.8173;
 const DEFAULT_VAPID_PUB = "BMb36GOhjyJJzODjpDxXhmv7PZxyR-e2miXbuOakZESk83z-TgtgobvOXYIWGkgaDTREY9A5XcaXDTBfWQToHOM";
@@ -827,21 +830,18 @@ async function runChecks(env, options = {}) {
   }
 }
 
-// ─── Unified Edge-Cached Telemetry Bundle (/api/bundle) ─────────────────────
+// ─── Unified Edge + D1 Stale-While-Revalidate Telemetry Bundle (/api/bundle) ─
 
-async function handleBundleRequest(request, env, ctx, lat, lon) {
-  const rLat = Number(lat.toFixed(2));
-  const rLon = Number(lon.toFixed(2));
-  const cacheKey = new Request(`https://wazweather-cache.internal/api/bundle?lat=${rLat}&lon=${rLon}`);
-  const cache = caches.default;
-
-  const cached = await cache.match(cacheKey);
-  if (cached) {
-    const hit = new Response(cached.body, cached);
-    hit.headers.set("X-Waz-Cache", "HIT");
-    return hit;
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = UPSTREAM_TIMEOUT_MS) {
+  try {
+    const res = await fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
+    return res.ok ? await res.json() : null;
+  } catch {
+    return null;
   }
+}
 
+async function buildBundleJson(env, rLat, rLon) {
   const omUrl =
     `https://api.open-meteo.com/v1/forecast?latitude=${rLat}&longitude=${rLon}` +
     `&current=temperature_2m,apparent_temperature,relative_humidity_2m,dew_point_2m,precipitation,rain,snowfall,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m` +
@@ -858,12 +858,12 @@ async function handleBundleRequest(request, env, ctx, lat, lon) {
   const lsrUrl = `https://mesonet.agron.iastate.edu/geojson/lsr.geojson?states=WI`;
 
   const [omRes, aqiRes, usgsRes, nwsRes, sbwRes, lsrRes, fddRow] = await Promise.all([
-    fetch(omUrl).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-    fetch(aqiUrl).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-    fetch(usgsUrl).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-    fetch(nwsUrl, { headers: { "User-Agent": "WaZWeather-v6.1 (john@dondlingergc.com)" } }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-    fetch(sbwUrl).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-    fetch(lsrUrl).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    fetchJsonWithTimeout(omUrl),
+    fetchJsonWithTimeout(aqiUrl),
+    fetchJsonWithTimeout(usgsUrl),
+    fetchJsonWithTimeout(nwsUrl, { headers: { "User-Agent": "WaZWeather-v6.2 (john@dondlingergc.com)" } }),
+    fetchJsonWithTimeout(sbwUrl),
+    fetchJsonWithTimeout(lsrUrl),
     env.waz_analytics.prepare("SELECT obs_date, cumulative_fdd, fdd_delta FROM daily_fdd ORDER BY obs_date DESC LIMIT 1").first().catch(() => null),
   ]);
 
@@ -890,7 +890,7 @@ async function handleBundleRequest(request, env, ctx, lat, lon) {
     },
   }));
 
-  const bundle = {
+  return JSON.stringify({
     generatedAt: new Date().toISOString(),
     lat: rLat,
     lon: rLon,
@@ -906,20 +906,84 @@ async function handleBundleRequest(request, env, ctx, lat, lon) {
     alerts,
     sbwGeoJson: sbwRes || { type: "FeatureCollection", features: [] },
     lsrGeoJson: { type: "FeatureCollection", features: lsrFeatures },
-  };
+  });
+}
 
-  const response = new Response(JSON.stringify(bundle), {
+function makeBundleResponse(payloadJson, cacheStatus) {
+  return new Response(payloadJson, {
     status: 200,
     headers: {
       "Content-Type": "application/json",
       "Cache-Control": "public, max-age=180, stale-while-revalidate=300",
-      "X-Waz-Cache": "MISS",
+      "X-Waz-Cache": cacheStatus,
       ...SECURITY_HEADERS,
     },
   });
+}
 
-  ctx.waitUntil(cache.put(cacheKey, response.clone()));
-  return response;
+async function persistBundleSnapshot(env, cache, cacheKey, d1Key, payloadJson) {
+  const nowMs = Date.now();
+  await Promise.allSettled([
+    env.waz_analytics
+      .prepare("INSERT OR REPLACE INTO bundle_cache (cache_key, payload, updated_at) VALUES (?, ?, ?)")
+      .bind(d1Key, payloadJson, nowMs)
+      .run(),
+    cache ? cache.put(cacheKey, makeBundleResponse(payloadJson, "EDGE-HIT")) : Promise.resolve(),
+  ]);
+}
+
+async function warmDefaultBundle(env) {
+  const rLat = Number(DEFAULT_LAT.toFixed(2));
+  const rLon = Number(DEFAULT_LON.toFixed(2));
+  const d1Key = `${rLat},${rLon}`;
+  const cacheKey = new Request(`https://wazweather-cache.internal/api/bundle?lat=${rLat}&lon=${rLon}`);
+  const payloadJson = await buildBundleJson(env, rLat, rLon);
+  await persistBundleSnapshot(env, caches.default, cacheKey, d1Key, payloadJson);
+}
+
+async function handleBundleRequest(request, env, ctx, lat, lon) {
+  const rLat = Number(lat.toFixed(2));
+  const rLon = Number(lon.toFixed(2));
+  const d1Key = `${rLat},${rLon}`;
+  const cacheKey = new Request(`https://wazweather-cache.internal/api/bundle?lat=${rLat}&lon=${rLon}`);
+  const cache = caches.default;
+
+  // Tier 1: Per-colo Cloudflare Edge Cache (~150ms)
+  const cached = await cache.match(cacheKey);
+  if (cached) {
+    const hit = new Response(cached.body, cached);
+    hit.headers.set("X-Waz-Cache", "EDGE-HIT");
+    return hit;
+  }
+
+  // Tier 2: Global D1 Stale-While-Revalidate Cache (~170ms across all colos)
+  const d1Row = await env.waz_analytics
+    .prepare("SELECT payload, updated_at FROM bundle_cache WHERE cache_key = ?")
+    .bind(d1Key)
+    .first()
+    .catch(() => null);
+
+  if (d1Row && typeof d1Row.payload === "string") {
+    const ageMs = Date.now() - Number(d1Row.updated_at || 0);
+    if (ageMs < BUNDLE_FRESH_MS) {
+      const resp = makeBundleResponse(d1Row.payload, "D1-HIT");
+      ctx.waitUntil(cache.put(cacheKey, makeBundleResponse(d1Row.payload, "EDGE-HIT")));
+      return resp;
+    }
+    if (ageMs < BUNDLE_STALE_MAX_MS) {
+      ctx.waitUntil(
+        buildBundleJson(env, rLat, rLon)
+          .then((freshJson) => persistBundleSnapshot(env, cache, cacheKey, d1Key, freshJson))
+          .catch(() => {})
+      );
+      return makeBundleResponse(d1Row.payload, "D1-STALE-REVALIDATING");
+    }
+  }
+
+  // Tier 3: First-ever coordinate miss (timeout-bounded 4.5s max per upstream)
+  const payloadJson = await buildBundleJson(env, rLat, rLon);
+  ctx.waitUntil(persistBundleSnapshot(env, cache, cacheKey, d1Key, payloadJson));
+  return makeBundleResponse(payloadJson, "MISS");
 }
 
 // ─── Admin API Router (/api/admin/*) ────────────────────────────────────────
@@ -2133,6 +2197,11 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runChecks(env, { dryRun: false }));
+    ctx.waitUntil(
+      Promise.allSettled([
+        runChecks(env, { dryRun: false }),
+        warmDefaultBundle(env),
+      ])
+    );
   },
 };
