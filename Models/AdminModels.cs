@@ -266,4 +266,20 @@ public sealed class AdminPruneCounts
     public int Sessions { get; set; }
     [JsonPropertyName("rate_limits")] public int RateLimitsSnake { get; set; }
     public int RateLimits { get; set; }
+    [JsonPropertyName("bundle_cache")] public int BundleCacheSnake { get; set; }
+    public int BundleCache { get; set; }
+}
+
+public sealed class AdminSpotterResponse
+{
+    public List<SpotterReportDto> Reports { get; set; } = new();
+    public int ConnectedClients { get; set; }
+    public string? Error { get; set; }
+}
+
+public sealed class AdminSpotterClearResponse
+{
+    public bool Ok { get; set; }
+    public int ClearedCount { get; set; }
+    public string? Error { get; set; }
 }

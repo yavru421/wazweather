@@ -2,7 +2,7 @@
   "id": "/",
   "name": "WaZWeather",
   "short_name": "WaZWeather",
-  "description": "Zero-Liability Architecture Weather Intel for Lake Wazeecha",
+  "description": "Live Radar, Local Spotters & Weather Intel for Lake Wazeecha",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -19,6 +19,36 @@
       "type": "image/png",
       "sizes": "512x512",
       "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Report Speed Trap",
+      "short_name": "Speed Trap",
+      "description": "Drop a live Speed Trap pin at your GPS location",
+      "url": "/?report=police",
+      "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Report Black Ice",
+      "short_name": "Black Ice",
+      "description": "Drop a live Black Ice / Slick road pin",
+      "url": "/?report=ice",
+      "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Report Hazard / Crash",
+      "short_name": "Hazard",
+      "description": "Drop a live Hazard or Crash pin",
+      "url": "/?report=hazard",
+      "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Report Road Closed / Plow",
+      "short_name": "Road / Plow",
+      "description": "Drop a live Road Closed or Plow pin",
+      "url": "/?report=road",
+      "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }]
     }
   ]
 }

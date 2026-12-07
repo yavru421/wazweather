@@ -2,8 +2,9 @@
 // Features: Edge-Cached Telemetry Bundle, Dedicated Secrets (Zero Fallbacks), PBKDF2 + Server-Side Revocable Sessions,
 // Account Lockout + D1 IP Rate Limiting, CSRF Origin Enforcement, Auth Audit Log, Secured /api/admin/* API, Idempotent Cron
 
-const WORKER_VERSION = "v6.2-swr-bundle";
-const APP_BUILD_VERSION = "20261205-230500";
+const WORKER_VERSION = "v7.3-calm-radar";
+const APP_BUILD_VERSION = "20261207-164500";
+const BUNDLE_SCHEMA_VER = "v7";
 const BUNDLE_FRESH_MS = 3 * 60 * 1000;        // 3 min fresh window
 const BUNDLE_STALE_MAX_MS = 6 * 60 * 60 * 1000; // 6 hour stale-while-revalidate ceiling
 const UPSTREAM_TIMEOUT_MS = 4500;             // hard ceiling per upstream fetch
@@ -23,6 +24,7 @@ const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
 };
 
 // ─── Secrets, Crypto & Encoding Helpers ─────────────────────────────────────
@@ -247,35 +249,45 @@ async function checkRateLimitBlocked(env, bucketKey) {
 
 async function consumeRateLimit(env, bucketKey, maxHits, windowMs, blockMs = windowMs) {
   const now = Date.now();
-  const state = await checkRateLimitBlocked(env, bucketKey);
-  if (state.blocked) {
-    return { allowed: false, retryAfterSec: state.retryAfterSec };
+  try {
+    const row = await env.waz_analytics
+      .prepare(
+        `INSERT INTO rate_limits (bucket_key, count, window_start, blocked_until)
+         VALUES (?, 1, ?, 0)
+         ON CONFLICT(bucket_key) DO UPDATE SET
+           count = CASE
+             WHEN rate_limits.blocked_until > excluded.window_start THEN rate_limits.count
+             WHEN excluded.window_start - rate_limits.window_start >= ? THEN 1
+             ELSE rate_limits.count + 1
+           END,
+           window_start = CASE
+             WHEN rate_limits.blocked_until > excluded.window_start THEN rate_limits.window_start
+             WHEN excluded.window_start - rate_limits.window_start >= ? THEN excluded.window_start
+             ELSE rate_limits.window_start
+           END,
+           blocked_until = CASE
+             WHEN rate_limits.blocked_until > excluded.window_start THEN rate_limits.blocked_until
+             WHEN excluded.window_start - rate_limits.window_start >= ? THEN 0
+             WHEN rate_limits.count + 1 > ? THEN excluded.window_start + ?
+             ELSE 0
+           END
+         RETURNING count, blocked_until`
+      )
+      .bind(bucketKey, now, windowMs, windowMs, windowMs, maxHits, blockMs)
+      .first();
+
+    if (row && Number(row.blocked_until || 0) > now) {
+      return {
+        allowed: false,
+        retryAfterSec: Math.max(1, Math.ceil((Number(row.blocked_until) - now) / 1000)),
+      };
+    }
+    const count = Number(row?.count || 1);
+    return { allowed: true, remaining: Math.max(0, maxHits - count) };
+  } catch (err) {
+    console.error("[rate_limit] D1 error:", err?.message || err);
+    return { allowed: true, remaining: 1 };
   }
-  const row = state.row;
-  if (!row || now - row.window_start >= windowMs) {
-    await env.waz_analytics
-      .prepare("INSERT OR REPLACE INTO rate_limits (bucket_key, count, window_start, blocked_until) VALUES (?, 1, ?, 0)")
-      .bind(bucketKey, now)
-      .run()
-      .catch(() => {});
-    return { allowed: true, remaining: maxHits - 1 };
-  }
-  const nextCount = row.count + 1;
-  if (nextCount > maxHits) {
-    const blockedUntil = now + blockMs;
-    await env.waz_analytics
-      .prepare("UPDATE rate_limits SET count = ?, blocked_until = ? WHERE bucket_key = ?")
-      .bind(nextCount, blockedUntil, bucketKey)
-      .run()
-      .catch(() => {});
-    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil(blockMs / 1000)) };
-  }
-  await env.waz_analytics
-    .prepare("UPDATE rate_limits SET count = ? WHERE bucket_key = ?")
-    .bind(nextCount, bucketKey)
-    .run()
-    .catch(() => {});
-  return { allowed: true, remaining: maxHits - nextCount };
 }
 
 async function logAudit(env, entry) {
@@ -598,6 +610,9 @@ function parseUsgsHydrology(usgsJson) {
     currentStageFt: null,
     delta6hCfs: null,
     updatedAt: null,
+    forecastCrestCfs: null,
+    forecastCrestStageFt: null,
+    forecastCrestTime: null,
     series: [],
   };
   const series = usgsJson?.value?.timeSeries;
@@ -633,6 +648,104 @@ function parseUsgsHydrology(usgsJson) {
   return out;
 }
 
+function parseNwpsHydrology(nwpsJson) {
+  const out = {
+    siteId: "WIRW3",
+    siteName: "Wisconsin River at Wisconsin Rapids, WI",
+    currentCfs: null,
+    currentStageFt: null,
+    delta6hCfs: null,
+    updatedAt: null,
+    forecastCrestCfs: null,
+    forecastCrestStageFt: null,
+    forecastCrestTime: null,
+    series: [],
+  };
+  const obs = nwpsJson?.observed?.data;
+  if (!Array.isArray(obs) || obs.length === 0) return null;
+
+  const valid = obs.filter(
+    (d) => d && Number.isFinite(d.secondary) && d.secondary > 0 && d.secondary < 500
+  );
+  if (valid.length === 0) return null;
+
+  const latest = valid[valid.length - 1];
+  out.currentCfs = Math.round(latest.secondary * 1000);
+  out.currentStageFt =
+    Number.isFinite(latest.primary) && latest.primary > -900
+      ? Number(latest.primary.toFixed(2))
+      : null;
+  out.updatedAt = latest.validTime || null;
+
+  const latestMs = Date.parse(latest.validTime || "");
+  if (Number.isFinite(latestMs)) {
+    const target6h = latestMs - 6 * 3600 * 1000;
+    let refPt = valid[Math.max(0, valid.length - 73)];
+    for (let i = valid.length - 1; i >= 0; i--) {
+      const tMs = Date.parse(valid[i].validTime || "");
+      if (Number.isFinite(tMs) && tMs <= target6h) {
+        refPt = valid[i];
+        break;
+      }
+    }
+    if (refPt) {
+      out.delta6hCfs = out.currentCfs - Math.round(refPt.secondary * 1000);
+    }
+
+    const cutoff7d = latestMs - 7 * 24 * 3600 * 1000;
+    const recent = valid.filter((d) => {
+      const tMs = Date.parse(d.validTime || "");
+      return Number.isFinite(tMs) && tMs >= cutoff7d;
+    });
+    const pool = recent.length > 4 ? recent : valid;
+    const step = Math.max(1, Math.floor(pool.length / 56));
+    for (let i = 0; i < pool.length; i += step) {
+      out.series.push({ time: pool[i].validTime, cfs: Math.round(pool[i].secondary * 1000) });
+    }
+    if (out.series[out.series.length - 1]?.time !== latest.validTime) {
+      out.series.push({ time: latest.validTime, cfs: out.currentCfs });
+    }
+  }
+
+  const fcst = nwpsJson?.forecast?.data;
+  if (Array.isArray(fcst) && fcst.length > 0) {
+    let peak = null;
+    for (const f of fcst) {
+      if (f && Number.isFinite(f.secondary) && f.secondary > 0 && f.secondary < 500) {
+        if (!peak || f.secondary > peak.secondary) peak = f;
+      }
+    }
+    if (peak) {
+      out.forecastCrestCfs = Math.round(peak.secondary * 1000);
+      out.forecastCrestStageFt =
+        Number.isFinite(peak.primary) && peak.primary > -900
+          ? Number(peak.primary.toFixed(2))
+          : null;
+      out.forecastCrestTime = peak.validTime || null;
+    }
+  }
+
+  return out;
+}
+
+async function fetchHydrologyFast() {
+  const nwps = await fetchJsonWithTimeout(
+    "https://api.water.noaa.gov/nwps/v1/gauges/WIRW3/stageflow",
+    {},
+    3200
+  );
+  const parsedNwps = parseNwpsHydrology(nwps);
+  if (parsedNwps && parsedNwps.currentCfs !== null) {
+    return parsedNwps;
+  }
+  const usgs = await fetchJsonWithTimeout(
+    "https://waterservices.usgs.gov/nwis/iv/?sites=05400760&parameterCd=00060,00065&format=json&period=PT36H",
+    {},
+    3800
+  );
+  return parseUsgsHydrology(usgs);
+}
+
 async function runChecks(env, options = {}) {
   const dryRun = Boolean(options.dryRun);
   const startedMs = Date.now();
@@ -646,23 +759,21 @@ async function runChecks(env, options = {}) {
     fdd: null,
     decisions: [],
     aiBudget: null,
-    pruned: { notifications: 0, sessions: 0, rateLimits: 0 },
+    pruned: { notifications: 0, sessions: 0, rateLimits: 0, analytics: 0, auditLog: 0, bundleCache: 0 },
     error: null,
   };
 
   const WEATHER_URL = `https://api.open-meteo.com/v1/forecast?latitude=${DEFAULT_LAT}&longitude=${DEFAULT_LON}&current=temperature_2m,precipitation,weather_code,wind_gusts_10m&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,weather_code&timezone=America%2FChicago&wind_speed_unit=mph&precipitation_unit=inch&temperature_unit=fahrenheit`;
-  const USGS_URL = "https://waterservices.usgs.gov/nwis/iv/?format=json&sites=05400760&parameterCd=00060,00065&siteStatus=all";
   const NWS_URL = `https://api.weather.gov/alerts/active?point=${DEFAULT_LAT},${DEFAULT_LON}`;
 
   try {
-    const [wxRes, usgsRes, nwsRes] = await Promise.all([
+    const [wxRes, hydro, nwsRes] = await Promise.all([
       fetch(WEATHER_URL),
-      fetch(USGS_URL).catch(() => null),
-      fetch(NWS_URL, { headers: { "User-Agent": "WaZWeather-v6.1 (john@dondlingergc.com)" } }).catch(() => null),
+      fetchHydrologyFast(),
+      fetch(NWS_URL, { headers: { "User-Agent": "WaZWeather-v7.0 (john@dondlingergc.com)" } }).catch(() => null),
     ]);
 
     const wx = await wxRes.json();
-    const usgs = usgsRes ? await usgsRes.json().catch(() => null) : null;
     const nws = nwsRes ? await nwsRes.json().catch(() => null) : null;
 
     const current = wx?.current;
@@ -678,7 +789,6 @@ async function runChecks(env, options = {}) {
     const [todayDate, timePart] = current.time.split("T");
     const localHour = parseInt(timePart.split(":")[0], 10);
     const now = Date.now();
-    const hydro = parseUsgsHydrology(usgs);
     const activeNwsFeatures = nws?.features || [];
 
     report.conditions = {
@@ -802,20 +912,42 @@ async function runChecks(env, options = {}) {
       state.last_run_ms = Date.now() - startedMs;
       await writeState(env, state);
 
-      // Routine hygiene pruning
+      // Routine hygiene pruning (bounded growth across all D1 tables)
       const notifCutoff = now - 30 * 24 * 3600 * 1000;
+      const analyticsCutoffIso = new Date(now - 30 * 24 * 3600 * 1000).toISOString();
+      const auditCutoffIso = new Date(now - 90 * 24 * 3600 * 1000).toISOString();
       const sessionCutoffIso = new Date(now - 7 * 24 * 3600 * 1000).toISOString();
       const rlCutoff = now - 24 * 3600 * 1000;
+      const bundleCutoff = now - 24 * 3600 * 1000;
+      const metaCutoff = now - 30 * 24 * 3600 * 1000;
+      const vPrefix = `${BUNDLE_SCHEMA_VER}:%`;
+      const afdPrefix = `afd:${BUNDLE_SCHEMA_VER}:%`;
+      const spcPrefix = `spc:${BUNDLE_SCHEMA_VER}:%`;
 
-      const [pNotif, pSess, pRl] = await Promise.all([
+      const [pNotif, pSess, pRl, pAn, pAudit, pCache] = await Promise.all([
         env.waz_analytics.prepare("DELETE FROM notifications WHERE timestamp < ?").bind(notifCutoff).run().catch(() => null),
         env.waz_analytics.prepare("DELETE FROM sessions WHERE (revoked_at IS NOT NULL AND revoked_at < ?) OR expires_at < ?").bind(sessionCutoffIso, sessionCutoffIso).run().catch(() => null),
         env.waz_analytics.prepare("DELETE FROM rate_limits WHERE window_start < ? AND blocked_until < ?").bind(rlCutoff, now).run().catch(() => null),
+        env.waz_analytics.prepare("DELETE FROM analytics WHERE timestamp < ?").bind(analyticsCutoffIso).run().catch(() => null),
+        env.waz_analytics.prepare("DELETE FROM auth_audit_log WHERE timestamp < ?").bind(auditCutoffIso).run().catch(() => null),
+        env.waz_analytics
+          .prepare(
+            `DELETE FROM bundle_cache
+             WHERE (cache_key LIKE ? AND updated_at < ?)
+                OR (cache_key LIKE 'meta:%' AND updated_at < ?)
+                OR (cache_key NOT LIKE ? AND cache_key NOT LIKE 'meta:%' AND cache_key NOT LIKE ? AND cache_key NOT LIKE ?)`
+          )
+          .bind(vPrefix, bundleCutoff, metaCutoff, vPrefix, afdPrefix, spcPrefix)
+          .run()
+          .catch(() => null),
       ]);
       report.pruned = {
         notifications: pNotif?.meta?.changes || 0,
         sessions: pSess?.meta?.changes || 0,
         rateLimits: pRl?.meta?.changes || 0,
+        analytics: pAn?.meta?.changes || 0,
+        auditLog: pAudit?.meta?.changes || 0,
+        bundleCache: pCache?.meta?.changes || 0,
       };
     }
 
@@ -832,6 +964,26 @@ async function runChecks(env, options = {}) {
 
 // ─── Unified Edge + D1 Stale-While-Revalidate Telemetry Bundle (/api/bundle) ─
 
+const NWS_HEADERS = {
+  "User-Agent": "WaZWeather-v7.0 (john@dondlingergc.com)",
+  Accept: "application/geo+json, application/ld+json, application/json",
+};
+
+const WFO_NAMES = {
+  GRB: "NWS Green Bay, WI",
+  ARX: "NWS La Crosse, WI",
+  MKX: "NWS Milwaukee/Sullivan, WI",
+  MPX: "NWS Twin Cities, MN",
+  DLH: "NWS Duluth, MN",
+  MQT: "NWS Marquette, MI",
+  LOT: "NWS Chicago, IL",
+  DVN: "NWS Quad Cities, IA/IL",
+  DMX: "NWS Des Moines, IA",
+  GRR: "NWS Grand Rapids, MI",
+  DTX: "NWS Detroit, MI",
+  APX: "NWS Gaylord, MI",
+};
+
 async function fetchJsonWithTimeout(url, options = {}, timeoutMs = UPSTREAM_TIMEOUT_MS) {
   try {
     const res = await fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
@@ -841,7 +993,345 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = UPSTREAM_TIME
   }
 }
 
+function haversineMiles(lat1, lon1, lat2, lon2) {
+  const toRad = (d) => (d * Math.PI) / 180;
+  const R = 3958.8;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function cleanStationName(rawName, stationId) {
+  if (!rawName || typeof rawName !== "string") return stationId || "Local Airport";
+  let s = rawName
+    .replace(/,\s*South Wood County Airport/i, " Airport")
+    .replace(/Municipal Airport/i, "Airport")
+    .replace(/Regional Airport/i, "Airport")
+    .replace(/International Airport/i, "Intl")
+    .trim();
+  if (s.includes(",")) {
+    const parts = s.split(",").map((p) => p.trim()).filter(Boolean);
+    s = parts[0].length >= 4 ? parts[0] : parts.join(" ");
+  }
+  return s.slice(0, 28);
+}
+
+async function resolveStationAndWfo(env, rLat, rLon) {
+  const metaKey = `meta:${rLat},${rLon}`;
+  try {
+    const row = await env.waz_analytics
+      .prepare("SELECT payload, updated_at FROM bundle_cache WHERE cache_key = ?")
+      .bind(metaKey)
+      .first();
+    if (row?.payload && Date.now() - Number(row.updated_at || 0) < 30 * 24 * 3600 * 1000) {
+      return JSON.parse(row.payload);
+    }
+  } catch {}
+
+  const isWazDefault = Math.abs(rLat - 44.39) <= 0.06 && Math.abs(rLon - -89.82) <= 0.06;
+  const fallback = isWazDefault
+    ? {
+        wfo: "GRB",
+        state: "WI",
+        stationId: "KISW",
+        stationName: "WI Rapids Airport",
+        distanceMiles: 2.5,
+      }
+    : {
+        wfo: "GRB",
+        state: "WI",
+        stationId: null,
+        stationName: null,
+        distanceMiles: 999,
+      };
+
+  const pts = await fetchJsonWithTimeout(`https://api.weather.gov/points/${rLat},${rLon}`, { headers: NWS_HEADERS }, 2800);
+  if (!pts?.properties) return fallback;
+
+  const wfo = (pts.properties.cwa || fallback.wfo || "GRB").toUpperCase();
+  const state = (pts.properties.relativeLocation?.properties?.state || fallback.state || "WI").toUpperCase();
+  let stationId = fallback.stationId;
+  let stationName = fallback.stationName;
+  let distanceMiles = fallback.distanceMiles;
+
+  if (pts.properties.observationStations) {
+    const stJson = await fetchJsonWithTimeout(pts.properties.observationStations, { headers: NWS_HEADERS }, 2800);
+    const features = Array.isArray(stJson?.features) ? stJson.features : [];
+    if (features.length > 0) {
+      // Prefer nearest official 4-letter ICAO airport station within top 3 candidates
+      const top = features.slice(0, 3);
+      const chosen =
+        top.find((f) => /^[KP][A-Z0-9]{3}$/.test(f?.properties?.stationIdentifier || "")) || features[0];
+      const id = chosen?.properties?.stationIdentifier || null;
+      const coords = chosen?.geometry?.coordinates;
+      if (id && Array.isArray(coords) && coords.length >= 2) {
+        stationId = id;
+        stationName = cleanStationName(chosen?.properties?.name, id);
+        distanceMiles = Number(haversineMiles(rLat, rLon, coords[1], coords[0]).toFixed(1));
+      }
+    }
+  }
+
+  const resolved = { wfo, state, stationId, stationName, distanceMiles };
+  try {
+    await env.waz_analytics
+      .prepare("INSERT OR REPLACE INTO bundle_cache (cache_key, payload, updated_at) VALUES (?, ?, ?)")
+      .bind(metaKey, JSON.stringify(resolved), Date.now())
+      .run();
+  } catch {}
+  return resolved;
+}
+
+async function fetchLiveAsos(meta) {
+  if (!meta?.stationId) return null;
+  const obs = await fetchJsonWithTimeout(
+    `https://api.weather.gov/stations/${meta.stationId}/observations/latest`,
+    { headers: NWS_HEADERS },
+    3000
+  );
+  const p = obs?.properties;
+  if (!p) return null;
+
+  const cToF = (c) => (Number.isFinite(c) ? Number(((c * 9) / 5 + 32).toFixed(1)) : null);
+  const kmhToMph = (k) => (Number.isFinite(k) ? Number((k * 0.621371).toFixed(1)) : null);
+  const mToMi = (m) => (Number.isFinite(m) ? Number((m / 1609.344).toFixed(1)) : null);
+
+  const tempF = cToF(p.temperature?.value);
+  if (tempF === null) return null;
+
+  const obsMs = Date.parse(p.timestamp || "");
+  const ageMinutes = Number.isFinite(obsMs) ? Math.max(0, Math.round((Date.now() - obsMs) / 60000)) : 999;
+  const dewPointF = cToF(p.dewpoint?.value);
+  const windChillF = cToF(p.windChill?.value);
+  const heatIndexF = cToF(p.heatIndex?.value);
+  const windSpeedMph = kmhToMph(p.windSpeed?.value);
+  const windGustMph = kmhToMph(p.windGust?.value);
+  const windDirDeg = Number.isFinite(p.windDirection?.value) ? Number(p.windDirection.value) : null;
+  const visibilityMiles = mToMi(p.visibility?.value);
+  const pressureHpa = Number.isFinite(p.barometricPressure?.value)
+    ? Number((p.barometricPressure.value / 100).toFixed(1))
+    : null;
+  const dist = Number.isFinite(meta.distanceMiles) ? meta.distanceMiles : 999;
+
+  return {
+    stationId: meta.stationId,
+    stationName: meta.stationName || meta.stationId,
+    distanceMiles: dist,
+    observedAt: p.timestamp || null,
+    ageMinutes,
+    tempF,
+    dewPointF,
+    feelsLikeF: windChillF ?? heatIndexF ?? tempF,
+    windSpeedMph,
+    windGustMph,
+    windDirDeg,
+    visibilityMiles,
+    pressureHpa,
+    textDescription: (p.textDescription || "").trim(),
+    isFreshAndLocal: ageMinutes <= 90 && dist <= 25,
+  };
+}
+
+async function fetchModelEnsemble(rLat, rLon) {
+  const url =
+    `https://api.open-meteo.com/v1/forecast?latitude=${rLat}&longitude=${rLon}` +
+    `&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum` +
+    `&models=gfs_seamless,ecmwf_ifs025,gem_seamless,icon_seamless` +
+    `&forecast_days=7&timezone=auto&temperature_unit=fahrenheit&precipitation_unit=inch`;
+  const res = await fetchJsonWithTimeout(url, {}, 3400);
+  const d = res?.daily;
+  if (!d || !Array.isArray(d.time) || d.time.length === 0) return null;
+  const arr = (k) => (Array.isArray(d[k]) ? d[k].map((v) => (Number.isFinite(v) ? Number(v) : 0)) : []);
+  return {
+    time: d.time,
+    gfsMax: arr("temperature_2m_max_gfs_seamless"),
+    ecmwfMax: arr("temperature_2m_max_ecmwf_ifs025"),
+    gemMax: arr("temperature_2m_max_gem_seamless"),
+    iconMax: arr("temperature_2m_max_icon_seamless"),
+    gfsMin: arr("temperature_2m_min_gfs_seamless"),
+    ecmwfMin: arr("temperature_2m_min_ecmwf_ifs025"),
+    gemMin: arr("temperature_2m_min_gem_seamless"),
+    iconMin: arr("temperature_2m_min_icon_seamless"),
+    gfsPrecip: arr("precipitation_sum_gfs_seamless"),
+    ecmwfPrecip: arr("precipitation_sum_ecmwf_ifs025"),
+    gemPrecip: arr("precipitation_sum_gem_seamless"),
+    iconPrecip: arr("precipitation_sum_icon_seamless"),
+    gfsSnow: arr("snowfall_sum_gfs_seamless"),
+    ecmwfSnow: arr("snowfall_sum_ecmwf_ifs025"),
+    gemSnow: arr("snowfall_sum_gem_seamless"),
+    iconSnow: arr("snowfall_sum_icon_seamless"),
+  };
+}
+
+function extractAfdFallbackBullets(productText) {
+  if (!productText || typeof productText !== "string") return { keyBullets: [], discussionExcerpt: "" };
+  const text = productText.replace(/\r/g, "");
+  const keyBullets = [];
+
+  const kmMatch = text.match(/\.KEY MESSAGES\.{2,3}([\s\S]*?)(?:&&|\n\.[A-Z])/i);
+  if (kmMatch && kmMatch[1]) {
+    const rawItems = kmMatch[1].split(/\n\s*[-*]\s+/).map((s) => s.replace(/\s+/g, " ").trim()).filter(Boolean);
+    for (const item of rawItems) {
+      if (item.length >= 18 && !item.startsWith(".")) {
+        keyBullets.push(item.slice(0, 210));
+      }
+    }
+  }
+
+  const discMatch = text.match(/\.(?:DISCUSSION|SHORT TERM|NEAR TERM|SYNOPSIS)\.{2,3}([\s\S]*?)(?:&&|\n\.AVIATION|\$\$)/i);
+  const discussionExcerpt = discMatch && discMatch[1]
+    ? discMatch[1].replace(/\s+/g, " ").trim().slice(0, 1700)
+    : text.replace(/\s+/g, " ").trim().slice(0, 1500);
+
+  if (keyBullets.length < 3 && discussionExcerpt) {
+    const sentences = discussionExcerpt
+      .replace(/^Issued at[^.]+\.\s*/i, "")
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 32 && s.length <= 200 && !/^[A-Z0-9\s/.]+$/.test(s));
+    for (const s of sentences) {
+      if (keyBullets.length >= 3) break;
+      if (!keyBullets.some((b) => b.slice(0, 24).toLowerCase() === s.slice(0, 24).toLowerCase())) {
+        keyBullets.push(s);
+      }
+    }
+  }
+
+  return { keyBullets: keyBullets.slice(0, 3), discussionExcerpt };
+}
+
+async function getForecasterTake(env, wfo) {
+  const officeCode = (wfo || "GRB").toUpperCase();
+  const officeName = WFO_NAMES[officeCode] || `NWS ${officeCode}`;
+  const cacheKey = `afd:v7:${officeCode}`;
+
+  let cachedObj = null;
+  let cachedAgeMs = Infinity;
+  try {
+    const row = await env.waz_analytics
+      .prepare("SELECT payload, updated_at FROM bundle_cache WHERE cache_key = ?")
+      .bind(cacheKey)
+      .first();
+    if (row?.payload) {
+      cachedObj = JSON.parse(row.payload);
+      cachedAgeMs = Date.now() - Number(row.updated_at || 0);
+      if (cachedAgeMs < 30 * 60 * 1000 && cachedObj?.bullets?.length >= 2) {
+        return cachedObj;
+      }
+    }
+  } catch {}
+
+  const afd = await fetchJsonWithTimeout(
+    `https://api.weather.gov/products/types/AFD/locations/${officeCode}/latest`,
+    { headers: NWS_HEADERS },
+    2800
+  );
+  if (!afd?.productText) return cachedObj;
+
+  if (cachedObj && cachedObj.productId === afd.id && cachedObj.bullets?.length >= 2) {
+    try {
+      await env.waz_analytics
+        .prepare("UPDATE bundle_cache SET updated_at = ? WHERE cache_key = ?")
+        .bind(Date.now(), cacheKey)
+        .run();
+    } catch {}
+    return cachedObj;
+  }
+
+  const { keyBullets, discussionExcerpt } = extractAfdFallbackBullets(afd.productText);
+  let bullets = keyBullets;
+  let source = "nws_key_messages";
+
+  if (env.AI && discussionExcerpt.length > 80) {
+    try {
+      const aiTask = env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
+        messages: [
+          {
+            role: "system",
+            content:
+              "Rewrite this National Weather Service forecaster discussion into EXACTLY 3 short plain-English bullet points for everyday residents. Rules: 12 to 22 words per bullet. No jargon (no VFR, MVFR, TAF, shortwave, CWA, P-type). Explain what weather to expect, timing, and any uncertainty. Output ONLY 3 lines starting with '- '.",
+          },
+          {
+            role: "user",
+            content:
+              (keyBullets.length ? `Key messages:\n- ${keyBullets.join("\n- ")}\n\n` : "") +
+              `Discussion:\n${discussionExcerpt}`,
+          },
+        ],
+        max_tokens: 175,
+      });
+      const resp = await Promise.race([
+        aiTask,
+        new Promise((_, rej) => setTimeout(() => rej(new Error("ai_timeout")), 3000)),
+      ]);
+      const raw = (resp?.response || "").trim();
+      const parsedAi = raw
+        .split(/\n+/)
+        .map((l) => l.replace(/^[\s\-*•\d.)]+/, "").trim())
+        .filter((l) => l.length >= 18 && l.length <= 210);
+      if (parsedAi.length >= 2) {
+        bullets = parsedAi.slice(0, 3);
+        source = "edge_ai_summary";
+      }
+    } catch {
+      // keep clean deterministic NWS bullets
+    }
+  }
+
+  if (!bullets || bullets.length === 0) return cachedObj;
+
+  const result = {
+    productId: afd.id || "",
+    officeCode,
+    officeName,
+    issuedAt: afd.issuanceTime || new Date().toISOString(),
+    bullets,
+    source,
+  };
+
+  try {
+    await env.waz_analytics
+      .prepare("INSERT OR REPLACE INTO bundle_cache (cache_key, payload, updated_at) VALUES (?, ?, ?)")
+      .bind(cacheKey, JSON.stringify(result), Date.now())
+      .run();
+  } catch {}
+  return result;
+}
+
+async function fetchSpcDay1Cached(env) {
+  const spcKey = "spc:v7:day1";
+  try {
+    const row = await env.waz_analytics
+      .prepare("SELECT payload, updated_at FROM bundle_cache WHERE cache_key = ?")
+      .bind(spcKey)
+      .first();
+    if (row?.payload && Date.now() - Number(row.updated_at || 0) < 20 * 60 * 1000) {
+      return JSON.parse(row.payload);
+    }
+  } catch {}
+
+  const spc = await fetchJsonWithTimeout(
+    "https://www.spc.noaa.gov/products/outlook/day1otlk_cat.nolyr.geojson",
+    {},
+    2600
+  );
+  const safeSpc = spc && Array.isArray(spc.features) ? spc : { type: "FeatureCollection", features: [] };
+  try {
+    await env.waz_analytics
+      .prepare("INSERT OR REPLACE INTO bundle_cache (cache_key, payload, updated_at) VALUES (?, ?, ?)")
+      .bind(spcKey, JSON.stringify(safeSpc), Date.now())
+      .run();
+  } catch {}
+  return safeSpc;
+}
+
 async function buildBundleJson(env, rLat, rLon) {
+  const meta = await resolveStationAndWfo(env, rLat, rLon);
+  const stateCode = meta.state || "WI";
+
   const omUrl =
     `https://api.open-meteo.com/v1/forecast?latitude=${rLat}&longitude=${rLon}` +
     `&current=temperature_2m,apparent_temperature,relative_humidity_2m,dew_point_2m,precipitation,rain,snowfall,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m` +
@@ -852,19 +1342,34 @@ async function buildBundleJson(env, rLat, rLon) {
     `&forecast_days=7&timezone=auto&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch`;
 
   const aqiUrl = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${rLat}&longitude=${rLon}&current=us_aqi,pm2_5`;
-  const usgsUrl = `https://waterservices.usgs.gov/nwis/iv/?sites=05400760&parameterCd=00060,00065&format=json&period=P7D`;
   const nwsUrl = `https://api.weather.gov/alerts/active?point=${rLat},${rLon}`;
-  const sbwUrl = `https://mesonet.agron.iastate.edu/geojson/sbw.geojson?states=WI`;
-  const lsrUrl = `https://mesonet.agron.iastate.edu/geojson/lsr.geojson?states=WI`;
+  const sbwUrl = `https://mesonet.agron.iastate.edu/geojson/sbw.geojson?states=${stateCode}`;
+  const lsrUrl = `https://mesonet.agron.iastate.edu/geojson/lsr.geojson?states=${stateCode}`;
 
-  const [omRes, aqiRes, usgsRes, nwsRes, sbwRes, lsrRes, fddRow] = await Promise.all([
+  const [
+    omRes,
+    aqiRes,
+    hydroRes,
+    nwsRes,
+    sbwRes,
+    lsrRes,
+    fddRow,
+    liveStation,
+    ensemble,
+    forecaster,
+    spcGeoJson,
+  ] = await Promise.all([
     fetchJsonWithTimeout(omUrl),
     fetchJsonWithTimeout(aqiUrl),
-    fetchJsonWithTimeout(usgsUrl),
-    fetchJsonWithTimeout(nwsUrl, { headers: { "User-Agent": "WaZWeather-v6.2 (john@dondlingergc.com)" } }),
+    fetchHydrologyFast(),
+    fetchJsonWithTimeout(nwsUrl, { headers: NWS_HEADERS }),
     fetchJsonWithTimeout(sbwUrl),
     fetchJsonWithTimeout(lsrUrl),
     env.waz_analytics.prepare("SELECT obs_date, cumulative_fdd, fdd_delta FROM daily_fdd ORDER BY obs_date DESC LIMIT 1").first().catch(() => null),
+    fetchLiveAsos(meta),
+    fetchModelEnsemble(rLat, rLon),
+    getForecasterTake(env, meta.wfo),
+    fetchSpcDay1Cached(env),
   ]);
 
   const alerts = (nwsRes?.features || []).map((f) => ({
@@ -895,17 +1400,21 @@ async function buildBundleJson(env, rLat, rLon) {
     lat: rLat,
     lon: rLon,
     weather: omRes,
+    liveStation,
+    ensemble,
+    forecaster,
     airQuality: {
       usAqi: aqiRes?.current?.us_aqi ?? null,
       pm25: aqiRes?.current?.pm2_5 ?? null,
     },
-    usgs: parseUsgsHydrology(usgsRes),
+    usgs: hydroRes,
     fdd: fddRow
       ? { obsDate: fddRow.obs_date, cumulativeFdd: fddRow.cumulative_fdd, lastDelta: fddRow.fdd_delta }
       : { obsDate: null, cumulativeFdd: 0, lastDelta: 0 },
     alerts,
     sbwGeoJson: sbwRes || { type: "FeatureCollection", features: [] },
     lsrGeoJson: { type: "FeatureCollection", features: lsrFeatures },
+    spcGeoJson: spcGeoJson || { type: "FeatureCollection", features: [] },
   });
 }
 
@@ -935,8 +1444,8 @@ async function persistBundleSnapshot(env, cache, cacheKey, d1Key, payloadJson) {
 async function warmDefaultBundle(env) {
   const rLat = Number(DEFAULT_LAT.toFixed(2));
   const rLon = Number(DEFAULT_LON.toFixed(2));
-  const d1Key = `${rLat},${rLon}`;
-  const cacheKey = new Request(`https://wazweather-cache.internal/api/bundle?lat=${rLat}&lon=${rLon}`);
+  const d1Key = `${BUNDLE_SCHEMA_VER}:${rLat},${rLon}`;
+  const cacheKey = new Request(`https://wazweather-cache.internal/api/bundle/${BUNDLE_SCHEMA_VER}?lat=${rLat}&lon=${rLon}`);
   const payloadJson = await buildBundleJson(env, rLat, rLon);
   await persistBundleSnapshot(env, caches.default, cacheKey, d1Key, payloadJson);
 }
@@ -944,8 +1453,8 @@ async function warmDefaultBundle(env) {
 async function handleBundleRequest(request, env, ctx, lat, lon) {
   const rLat = Number(lat.toFixed(2));
   const rLon = Number(lon.toFixed(2));
-  const d1Key = `${rLat},${rLon}`;
-  const cacheKey = new Request(`https://wazweather-cache.internal/api/bundle?lat=${rLat}&lon=${rLon}`);
+  const d1Key = `${BUNDLE_SCHEMA_VER}:${rLat},${rLon}`;
+  const cacheKey = new Request(`https://wazweather-cache.internal/api/bundle/${BUNDLE_SCHEMA_VER}?lat=${rLat}&lon=${rLon}`);
   const cache = caches.default;
 
   // Tier 1: Per-colo Cloudflare Edge Cache (~150ms)
@@ -1428,9 +1937,11 @@ async function handleAdminRoute(request, env, ctx, url, path) {
         }
       }
 
-      await env.waz_analytics.prepare("DELETE FROM sessions WHERE user_id = ?").bind(target.id).run();
-      await env.waz_analytics.prepare("DELETE FROM saved_locations WHERE user_id = ?").bind(target.id).run();
-      await env.waz_analytics.prepare("DELETE FROM users WHERE id = ?").bind(target.id).run();
+      await env.waz_analytics.batch([
+        env.waz_analytics.prepare("DELETE FROM sessions WHERE user_id = ?").bind(target.id),
+        env.waz_analytics.prepare("DELETE FROM saved_locations WHERE user_id = ?").bind(target.id),
+        env.waz_analytics.prepare("DELETE FROM users WHERE id = ?").bind(target.id),
+      ]);
 
       await logAudit(env, {
         eventType: "admin_user_delete",
@@ -1475,7 +1986,8 @@ async function handleAdminRoute(request, env, ctx, url, path) {
     const title = truncate(parsed.data.title || "", 80);
     const message = truncate(parsed.data.message || parsed.data.body || "", 320);
     const channel = parsed.data.channel || "all";
-    const link = truncate(parsed.data.link || "/", 200) || "/";
+    const rawLink = truncate(parsed.data.link || "/", 200) || "/";
+    const link = rawLink.startsWith("/") && !rawLink.startsWith("//") ? rawLink : "/";
 
     if (!title || !message) {
       return jsonResponse({ error: "Both title and message are required." }, 400, {}, true);
@@ -1526,6 +2038,11 @@ async function handleAdminRoute(request, env, ctx, url, path) {
     const auditCutoffIso = new Date(nowMs - auditDays * 24 * 3600 * 1000).toISOString();
     const sessionCutoffIso = new Date(nowMs - 7 * 24 * 3600 * 1000).toISOString();
     const rlCutoffMs = nowMs - 24 * 3600 * 1000;
+    const bundleCutoffMs = nowMs - 24 * 3600 * 1000;
+    const metaCutoffMs = nowMs - 30 * 24 * 3600 * 1000;
+    const vPrefix = `${BUNDLE_SCHEMA_VER}:%`;
+    const afdPrefix = `afd:${BUNDLE_SCHEMA_VER}:%`;
+    const spcPrefix = `spc:${BUNDLE_SCHEMA_VER}:%`;
 
     if (dryRun) {
       const counts = await env.waz_analytics
@@ -1535,19 +2052,32 @@ async function handleAdminRoute(request, env, ctx, url, path) {
              (SELECT COUNT(*) FROM notifications WHERE timestamp < ?) AS notifications,
              (SELECT COUNT(*) FROM auth_audit_log WHERE timestamp < ?) AS audit_log,
              (SELECT COUNT(*) FROM sessions WHERE (revoked_at IS NOT NULL AND revoked_at < ?) OR expires_at < ?) AS sessions,
-             (SELECT COUNT(*) FROM rate_limits WHERE window_start < ? AND blocked_until < ?) AS rate_limits`
+             (SELECT COUNT(*) FROM rate_limits WHERE window_start < ? AND blocked_until < ?) AS rate_limits,
+             (SELECT COUNT(*) FROM bundle_cache
+              WHERE (cache_key LIKE ? AND updated_at < ?)
+                 OR (cache_key LIKE 'meta:%' AND updated_at < ?)
+                 OR (cache_key NOT LIKE ? AND cache_key NOT LIKE 'meta:%' AND cache_key NOT LIKE ? AND cache_key NOT LIKE ?)) AS bundle_cache`
         )
-        .bind(analyticsCutoffIso, notifCutoffMs, auditCutoffIso, sessionCutoffIso, sessionCutoffIso, rlCutoffMs, nowMs)
+        .bind(analyticsCutoffIso, notifCutoffMs, auditCutoffIso, sessionCutoffIso, sessionCutoffIso, rlCutoffMs, nowMs, vPrefix, bundleCutoffMs, metaCutoffMs, vPrefix, afdPrefix, spcPrefix)
         .first();
       return jsonResponse({ ok: true, dryRun: true, wouldDelete: counts, retentionDays: { analyticsDays, notificationDays, auditDays } }, 200, {}, true);
     }
 
-    const [rAnalytics, rNotifs, rAudit, rSessions, rRl] = await Promise.all([
+    const [rAnalytics, rNotifs, rAudit, rSessions, rRl, rCache] = await Promise.all([
       env.waz_analytics.prepare("DELETE FROM analytics WHERE timestamp < ?").bind(analyticsCutoffIso).run(),
       env.waz_analytics.prepare("DELETE FROM notifications WHERE timestamp < ?").bind(notifCutoffMs).run(),
       env.waz_analytics.prepare("DELETE FROM auth_audit_log WHERE timestamp < ?").bind(auditCutoffIso).run(),
       env.waz_analytics.prepare("DELETE FROM sessions WHERE (revoked_at IS NOT NULL AND revoked_at < ?) OR expires_at < ?").bind(sessionCutoffIso, sessionCutoffIso).run(),
       env.waz_analytics.prepare("DELETE FROM rate_limits WHERE window_start < ? AND blocked_until < ?").bind(rlCutoffMs, nowMs).run(),
+      env.waz_analytics
+        .prepare(
+          `DELETE FROM bundle_cache
+           WHERE (cache_key LIKE ? AND updated_at < ?)
+              OR (cache_key LIKE 'meta:%' AND updated_at < ?)
+              OR (cache_key NOT LIKE ? AND cache_key NOT LIKE 'meta:%' AND cache_key NOT LIKE ? AND cache_key NOT LIKE ?)`
+        )
+        .bind(vPrefix, bundleCutoffMs, metaCutoffMs, vPrefix, afdPrefix, spcPrefix)
+        .run(),
     ]);
 
     const deleted = {
@@ -1556,12 +2086,13 @@ async function handleAdminRoute(request, env, ctx, url, path) {
       auditLog: rAudit?.meta?.changes || 0,
       sessions: rSessions?.meta?.changes || 0,
       rateLimits: rRl?.meta?.changes || 0,
+      bundleCache: rCache?.meta?.changes || 0,
     };
 
     await logAudit(env, {
       eventType: "admin_prune",
       ...actor,
-      detail: `Deleted analytics=${deleted.analytics} notifs=${deleted.notifications} audit=${deleted.auditLog} sessions=${deleted.sessions} rl=${deleted.rateLimits}`,
+      detail: `Deleted analytics=${deleted.analytics} notifs=${deleted.notifications} audit=${deleted.auditLog} sessions=${deleted.sessions} rl=${deleted.rateLimits} cache=${deleted.bundleCache}`,
     });
     return jsonResponse({ ok: true, dryRun: false, deleted, retentionDays: { analyticsDays, notificationDays, auditDays } }, 200, {}, true);
   }
@@ -1581,7 +2112,677 @@ async function handleAdminRoute(request, env, ctx, url, path) {
     return jsonResponse({ events: results || [] }, 200, {}, true);
   }
 
+  // GET /api/admin/spotter (List active live spotter pins + connected WS count)
+  if (path === "/api/admin/spotter" && request.method === "GET") {
+    const stub = getSpotterStub(env);
+    if (!stub) return jsonResponse({ reports: [], connectedClients: 0 }, 200, {}, true);
+    const resp = await stub.fetch("https://spotter.internal/reports");
+    const data = await resp.json().catch(() => ({ reports: [], connectedClients: 0 }));
+    return jsonResponse(data, 200, {}, true);
+  }
+
+  // DELETE /api/admin/spotter/:id (Remove single spotter pin)
+  if (path.startsWith("/api/admin/spotter/") && request.method === "DELETE") {
+    const id = decodeURIComponent(path.slice("/api/admin/spotter/".length)).trim();
+    if (!id) return jsonResponse({ error: "Report ID required." }, 400, {}, true);
+    const stub = getSpotterStub(env);
+    if (!stub) return jsonResponse({ error: "SpotterDO not bound." }, 503, {}, true);
+    const resp = await stub.fetch("https://spotter.internal/admin/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+    });
+    const data = await resp.json().catch(() => ({ ok: false }));
+    await logAudit(env, {
+      eventType: "admin_spotter_delete",
+      ...actor,
+      detail: `Removed spotter pin ${id}`,
+    });
+    return jsonResponse(data, resp.status, {}, true);
+  }
+
+  // POST /api/admin/spotter/clear (Clear all active spotter pins)
+  if (path === "/api/admin/spotter/clear" && request.method === "POST") {
+    const stub = getSpotterStub(env);
+    if (!stub) return jsonResponse({ error: "SpotterDO not bound." }, 503, {}, true);
+    const resp = await stub.fetch("https://spotter.internal/admin/clear", { method: "POST" });
+    const data = await resp.json().catch(() => ({ ok: false }));
+    await logAudit(env, {
+      eventType: "admin_spotter_clear",
+      ...actor,
+      detail: `Cleared ${data?.clearedCount ?? 0} active spotter pin(s)`,
+    });
+    return jsonResponse(data, resp.status, {}, true);
+  }
+
   return jsonResponse({ error: "Unknown admin endpoint." }, 404, {}, true);
+}
+
+// ─── v7.1 SpotterDO (Hibernating SQLite Durable Object, $0 Idle) ────────────
+
+const SPOTTER_CATEGORIES = {
+  police: { label: "Speed Trap", emoji: "🚔", ttlMs: 30 * 60 * 1000 },
+  ice: { label: "Black Ice / Slick", emoji: "🧊", ttlMs: 2 * 60 * 60 * 1000 },
+  road: { label: "Road Closed / Plow", emoji: "🚧", ttlMs: 2 * 60 * 60 * 1000 },
+  hazard: { label: "Hazard / Crash", emoji: "🦌", ttlMs: 45 * 60 * 1000 },
+  tree: { label: "Tree Down", emoji: "🌳", ttlMs: 4 * 60 * 60 * 1000 },
+  power: { label: "Power Out", emoji: "⚡", ttlMs: 6 * 60 * 60 * 1000 },
+  flood: { label: "Flooding", emoji: "🌊", ttlMs: 4 * 60 * 60 * 1000 },
+};
+
+const SPOTTER_MERGE_MILES = 0.3;
+const SPOTTER_STILL_EXTEND_MS = 15 * 60 * 1000;
+const SPOTTER_RL_WINDOW_MS = 15 * 60 * 1000;
+const SPOTTER_RL_MAX = 3;
+const SPOTTER_VOTE_RL_MAX = 30;
+const SPOTTER_MIN_LAT = 42.4;
+const SPOTTER_MAX_LAT = 47.1;
+const SPOTTER_MIN_LON = -92.9;
+const SPOTTER_MAX_LON = -86.2;
+
+function headingDegToLabel(deg) {
+  if (!Number.isFinite(deg) || deg < 0 || deg > 360) return null;
+  const dirs = ["North", "NE", "East", "SE", "South", "SW", "West", "NW"];
+  const idx = Math.round((((deg % 360) + 360) % 360) / 45) % 8;
+  return `Heading ${dirs[idx]}`;
+}
+
+function getSpotterStub(env) {
+  if (!env?.SPOTTER_DO) return null;
+  const id = env.SPOTTER_DO.idFromName("wood-county-wi-v1");
+  return env.SPOTTER_DO.get(id);
+}
+
+export class SpotterDO {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+    this._schemaReady = false;
+  }
+
+  ensureSchema() {
+    if (this._schemaReady) return;
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS spotter_reports (
+        id TEXT PRIMARY KEY,
+        category TEXT NOT NULL,
+        lat REAL NOT NULL,
+        lon REAL NOT NULL,
+        heading_deg REAL,
+        heading_label TEXT,
+        note TEXT,
+        confirmations INTEGER NOT NULL DEFAULT 1,
+        gone_votes INTEGER NOT NULL DEFAULT 0,
+        reporter_hash TEXT NOT NULL,
+        voter_hashes TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_spotter_expires ON spotter_reports(expires_at);
+      CREATE TABLE IF NOT EXISTS spotter_rate_limits (
+        ip_hash TEXT NOT NULL,
+        ts INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_spotter_rl ON spotter_rate_limits(ip_hash, ts);
+    `);
+    this._schemaReady = true;
+  }
+
+  pruneExpired(now) {
+    const expired = this.ctx.storage.sql
+      .exec("SELECT id FROM spotter_reports WHERE expires_at <= ?", now)
+      .toArray();
+    if (expired.length > 0) {
+      this.ctx.storage.sql.exec("DELETE FROM spotter_reports WHERE expires_at <= ?", now);
+    }
+    this.ctx.storage.sql.exec("DELETE FROM spotter_rate_limits WHERE ts < ?", now - SPOTTER_RL_WINDOW_MS);
+    return expired.map((r) => r.id);
+  }
+
+  async scheduleNextAlarm() {
+    try {
+      const next = this.ctx.storage.sql
+        .exec("SELECT MIN(expires_at) AS next_exp FROM spotter_reports")
+        .toArray();
+      const nextExp = Number(next[0]?.next_exp || 0);
+      if (nextExp > 0) {
+        await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, nextExp));
+      } else {
+        await this.ctx.storage.deleteAlarm();
+      }
+    } catch {}
+  }
+
+  async alarm() {
+    this.ensureSchema();
+    const now = Date.now();
+    const removedIds = this.pruneExpired(now);
+    for (const id of removedIds) {
+      this.broadcast({ type: "report_remove", id, serverTime: now });
+    }
+    await this.scheduleNextAlarm();
+  }
+
+  formatRow(r) {
+    const meta = SPOTTER_CATEGORIES[r.category] || { label: r.category, emoji: "⚠️", ttlMs: 60 * 60 * 1000 };
+    return {
+      id: r.id,
+      category: r.category,
+      label: meta.label,
+      emoji: meta.emoji,
+      lat: Number(r.lat),
+      lon: Number(r.lon),
+      headingDeg: r.heading_deg !== null && r.heading_deg !== undefined ? Number(r.heading_deg) : null,
+      headingLabel: r.heading_label || null,
+      note: r.note || null,
+      confirmations: Number(r.confirmations || 1),
+      goneVotes: Number(r.gone_votes || 0),
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+      expiresAt: Number(r.expires_at),
+    };
+  }
+
+  listActive(now) {
+    this.pruneExpired(now);
+    const rows = this.ctx.storage.sql
+      .exec(
+        `SELECT id, category, lat, lon, heading_deg, heading_label, note, confirmations, gone_votes, created_at, updated_at, expires_at
+         FROM spotter_reports
+         WHERE expires_at > ?
+         ORDER BY updated_at DESC
+         LIMIT 200`,
+        now
+      )
+      .toArray();
+    return rows.map((r) => this.formatRow(r));
+  }
+
+  broadcast(payload) {
+    const msg = JSON.stringify(payload);
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.send(msg);
+      } catch {
+        try { ws.close(1011, "send failed"); } catch {}
+      }
+    }
+  }
+
+  webSocketMessage(ws, message) {
+    try {
+      const text = typeof message === "string" ? message : new TextDecoder().decode(message);
+      if (text === "ping") {
+        ws.send("pong");
+        return;
+      }
+      const parsed = JSON.parse(text);
+      if (parsed?.type === "sync" || parsed?.type === "ping") {
+        this.ensureSchema();
+        const now = Date.now();
+        ws.send(JSON.stringify({ type: "snapshot", reports: this.listActive(now), serverTime: now }));
+      }
+    } catch {
+      // ignore malformed client frame
+    }
+  }
+
+  webSocketClose(ws) {
+    try { ws.close(); } catch {}
+  }
+
+  webSocketError(ws) {
+    try { ws.close(); } catch {}
+  }
+
+  async fetch(request) {
+    this.ensureSchema();
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const now = Date.now();
+
+    // WebSocket upgrade (Hibernating WebSockets API)
+    if (path === "/ws") {
+      if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") {
+        return new Response("Expected WebSocket upgrade", { status: 426 });
+      }
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.ctx.acceptWebSocket(server);
+      const reports = this.listActive(now);
+      try {
+        server.send(JSON.stringify({ type: "snapshot", reports, serverTime: now }));
+      } catch {}
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    // List active reports
+    if (path === "/reports" && request.method === "GET") {
+      const reports = this.listActive(now);
+      return jsonResponse({
+        reports,
+        connectedClients: this.ctx.getWebSockets().length,
+        serverTime: now,
+      });
+    }
+
+    // Create or proximity-merge (<= 0.3 mi) a spotter report
+    if (path === "/report" && request.method === "POST") {
+      const body = await request.json().catch(() => null);
+      if (!body) return jsonResponse({ error: "Malformed JSON" }, 400);
+
+      const category = String(body.category || "").toLowerCase().trim();
+      const meta = SPOTTER_CATEGORIES[category];
+      if (!meta) return jsonResponse({ error: "Invalid report category." }, 400);
+
+      const lat = Number(body.lat);
+      const lon = Number(body.lon);
+      if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lon) ||
+        lat < SPOTTER_MIN_LAT ||
+        lat > SPOTTER_MAX_LAT ||
+        lon < SPOTTER_MIN_LON ||
+        lon > SPOTTER_MAX_LON
+      ) {
+        return jsonResponse({ error: "GPS coordinates must be within Wisconsin coverage area." }, 400);
+      }
+
+      const ipHash = String(body.ipHash || "anon").slice(0, 32);
+      const rawHeading = body.headingDeg;
+      const headingDeg =
+        rawHeading !== null && rawHeading !== undefined && rawHeading !== "" && Number.isFinite(Number(rawHeading)) && Number(rawHeading) >= 0
+          ? Number(rawHeading)
+          : null;
+      const headingLabel = headingDeg !== null ? headingDegToLabel(headingDeg) : null;
+      const note = truncate(body.note || "", 120);
+
+      this.pruneExpired(now);
+
+      // Anti-spam hashed-IP rate limit: max 3 reports / 15 min
+      const rlRows = this.ctx.storage.sql
+        .exec("SELECT COUNT(*) AS cnt FROM spotter_rate_limits WHERE ip_hash = ? AND ts >= ?", ipHash, now - SPOTTER_RL_WINDOW_MS)
+        .toArray();
+      const recentCount = Number(rlRows[0]?.cnt || 0);
+      if (recentCount >= SPOTTER_RL_MAX) {
+        return jsonResponse({ error: "Rate limit: max 3 reports per 15 minutes." }, 429);
+      }
+
+      // Check proximity merge within 0.3 mi for same category
+      const candidates = this.ctx.storage.sql
+        .exec(
+          `SELECT id, category, lat, lon, heading_deg, heading_label, note, confirmations, gone_votes, reporter_hash, voter_hashes, created_at, updated_at, expires_at
+           FROM spotter_reports
+           WHERE category = ? AND expires_at > ?`,
+          category,
+          now
+        )
+        .toArray();
+
+      let nearest = null;
+      let nearestDist = Infinity;
+      for (const row of candidates) {
+        const d = haversineMiles(lat, lon, Number(row.lat), Number(row.lon));
+        if (d <= SPOTTER_MERGE_MILES && d < nearestDist) {
+          nearest = row;
+          nearestDist = d;
+        }
+      }
+
+      this.ctx.storage.sql.exec("INSERT INTO spotter_rate_limits (ip_hash, ts) VALUES (?, ?)", ipHash, now);
+
+      if (nearest) {
+        const nextConf = Number(nearest.confirmations || 1) + 1;
+        const nextExpires = Math.max(Number(nearest.expires_at), now + meta.ttlMs);
+        const nextHeadingDeg = nearest.heading_deg ?? headingDeg;
+        const nextHeadingLbl = nearest.heading_label || headingLabel;
+        let voters = [];
+        try { voters = JSON.parse(nearest.voter_hashes || "[]"); } catch { voters = []; }
+        const mergeKey = `merge:${ipHash}`;
+        const stillKey = `still:${ipHash}`;
+        if (!voters.includes(mergeKey)) voters.push(mergeKey);
+        if (!voters.includes(stillKey)) voters.push(stillKey);
+        if (voters.length > 80) voters = voters.slice(-80);
+        this.ctx.storage.sql.exec(
+          `UPDATE spotter_reports
+           SET confirmations = ?, updated_at = ?, expires_at = ?, heading_deg = ?, heading_label = ?, voter_hashes = ?
+           WHERE id = ?`,
+          nextConf,
+          now,
+          nextExpires,
+          nextHeadingDeg,
+          nextHeadingLbl,
+          JSON.stringify(voters),
+          nearest.id
+        );
+        const updated = this.formatRow({
+          ...nearest,
+          confirmations: nextConf,
+          updated_at: now,
+          expires_at: nextExpires,
+          heading_deg: nextHeadingDeg,
+          heading_label: nextHeadingLbl,
+        });
+        await this.scheduleNextAlarm();
+        this.broadcast({ type: "report_upsert", report: updated, serverTime: now });
+        return jsonResponse({ ok: true, merged: true, report: updated });
+      }
+
+      const id = crypto.randomUUID();
+      const expiresAt = now + meta.ttlMs;
+      const initialVoters = JSON.stringify([`still:${ipHash}`]);
+      this.ctx.storage.sql.exec(
+        `INSERT INTO spotter_reports
+         (id, category, lat, lon, heading_deg, heading_label, note, confirmations, gone_votes, reporter_hash, voter_hashes, created_at, updated_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?)`,
+        id,
+        category,
+        lat,
+        lon,
+        headingDeg,
+        headingLabel,
+        note,
+        ipHash,
+        initialVoters,
+        now,
+        now,
+        expiresAt
+      );
+
+      const created = this.formatRow({
+        id,
+        category,
+        lat,
+        lon,
+        heading_deg: headingDeg,
+        heading_label: headingLabel,
+        note,
+        confirmations: 1,
+        gone_votes: 0,
+        created_at: now,
+        updated_at: now,
+        expires_at: expiresAt,
+      });
+      await this.scheduleNextAlarm();
+      this.broadcast({ type: "report_upsert", report: created, serverTime: now });
+      return jsonResponse({ ok: true, merged: false, report: created }, 201);
+    }
+
+    // 1-tap vote: "still" (+15m TTL & confirm) or "gone" (clears after 2 votes)
+    if (path === "/vote" && request.method === "POST") {
+      const body = await request.json().catch(() => null);
+      const id = String(body?.id || "").trim();
+      const action = String(body?.action || "").toLowerCase().trim();
+      const ipHash = String(body?.ipHash || "anon").slice(0, 32);
+      if (!id || (action !== "still" && action !== "gone")) {
+        return jsonResponse({ error: "Valid id and action ('still' | 'gone') required." }, 400);
+      }
+
+      this.pruneExpired(now);
+      const voteRlKey = `vote:${ipHash}`;
+      const voteRlRows = this.ctx.storage.sql
+        .exec("SELECT COUNT(*) AS cnt FROM spotter_rate_limits WHERE ip_hash = ? AND ts >= ?", voteRlKey, now - SPOTTER_RL_WINDOW_MS)
+        .toArray();
+      if (Number(voteRlRows[0]?.cnt || 0) >= SPOTTER_VOTE_RL_MAX) {
+        return jsonResponse({ error: "Too many votes. Please wait before voting again." }, 429);
+      }
+
+      const rows = this.ctx.storage.sql
+        .exec(
+          `SELECT id, category, lat, lon, heading_deg, heading_label, note, confirmations, gone_votes, reporter_hash, voter_hashes, created_at, updated_at, expires_at
+           FROM spotter_reports WHERE id = ?`,
+          id
+        )
+        .toArray();
+      if (rows.length === 0) {
+        return jsonResponse({ error: "Report already expired or removed." }, 404);
+      }
+      const row = rows[0];
+      let voters = [];
+      try { voters = JSON.parse(row.voter_hashes || "[]"); } catch { voters = []; }
+      const voteKey = `${action}:${ipHash}`;
+      if (voters.includes(voteKey)) {
+        return jsonResponse({ ok: true, alreadyVoted: true, removed: false, report: this.formatRow(row) });
+      }
+      this.ctx.storage.sql.exec("INSERT INTO spotter_rate_limits (ip_hash, ts) VALUES (?, ?)", voteRlKey, now);
+      voters.push(voteKey);
+      if (voters.length > 80) voters = voters.slice(-80);
+
+      if (action === "still") {
+        const meta = SPOTTER_CATEGORIES[row.category] || { ttlMs: 60 * 60 * 1000 };
+        const maxExp = now + meta.ttlMs;
+        const nextExp = Math.min(maxExp, Math.max(now, Number(row.expires_at)) + SPOTTER_STILL_EXTEND_MS);
+        const nextConf = Number(row.confirmations || 1) + 1;
+        this.ctx.storage.sql.exec(
+          "UPDATE spotter_reports SET confirmations = ?, expires_at = ?, updated_at = ?, voter_hashes = ? WHERE id = ?",
+          nextConf,
+          nextExp,
+          now,
+          JSON.stringify(voters),
+          id
+        );
+        const updated = this.formatRow({ ...row, confirmations: nextConf, expires_at: nextExp, updated_at: now });
+        await this.scheduleNextAlarm();
+        this.broadcast({ type: "report_upsert", report: updated, serverTime: now });
+        return jsonResponse({ ok: true, removed: false, report: updated });
+      }
+
+      // action === "gone"
+      const nextGone = Number(row.gone_votes || 0) + 1;
+      if (nextGone >= 2) {
+        this.ctx.storage.sql.exec("DELETE FROM spotter_reports WHERE id = ?", id);
+        this.broadcast({ type: "report_remove", id, serverTime: now });
+        return jsonResponse({ ok: true, removed: true, id });
+      }
+
+      this.ctx.storage.sql.exec(
+        "UPDATE spotter_reports SET gone_votes = ?, updated_at = ?, voter_hashes = ? WHERE id = ?",
+        nextGone,
+        now,
+        JSON.stringify(voters),
+        id
+      );
+      const updated = this.formatRow({ ...row, gone_votes: nextGone, updated_at: now });
+      this.broadcast({ type: "report_upsert", report: updated, serverTime: now });
+      return jsonResponse({ ok: true, removed: false, report: updated });
+    }
+
+    // 5-second Undo by original reporter
+    if (path === "/undo" && request.method === "POST") {
+      const body = await request.json().catch(() => null);
+      const id = String(body?.id || "").trim();
+      const merged = Boolean(body?.merged);
+      const ipHash = String(body?.ipHash || "anon").slice(0, 32);
+      if (!id) return jsonResponse({ error: "Report id required." }, 400);
+
+      const rows = this.ctx.storage.sql
+        .exec(
+          `SELECT id, category, lat, lon, heading_deg, heading_label, note, confirmations, gone_votes, reporter_hash, voter_hashes, created_at, updated_at, expires_at
+           FROM spotter_reports WHERE id = ?`,
+          id
+        )
+        .toArray();
+      if (rows.length === 0) return jsonResponse({ error: "Report not found or already expired." }, 404);
+      const row = rows[0];
+
+      if (merged) {
+        let voters = [];
+        try { voters = JSON.parse(row.voter_hashes || "[]"); } catch { voters = []; }
+        const mergeKey = `merge:${ipHash}`;
+        if (!voters.includes(mergeKey) || now - Number(row.updated_at) > 60 * 1000 || Number(row.confirmations || 1) <= 1) {
+          return jsonResponse({ error: "Undo window expired." }, 403);
+        }
+        const nextVoters = voters.filter((v) => v !== mergeKey && v !== `still:${ipHash}`);
+        const nextConf = Math.max(1, Number(row.confirmations) - 1);
+        this.ctx.storage.sql.exec(
+          "UPDATE spotter_reports SET confirmations = ?, updated_at = ?, voter_hashes = ? WHERE id = ?",
+          nextConf,
+          now,
+          JSON.stringify(nextVoters),
+          id
+        );
+        this.ctx.storage.sql.exec(
+          "DELETE FROM spotter_rate_limits WHERE rowid IN (SELECT rowid FROM spotter_rate_limits WHERE ip_hash = ? ORDER BY ts DESC LIMIT 1)",
+          ipHash
+        );
+        const updated = this.formatRow({ ...row, confirmations: nextConf, updated_at: now });
+        this.broadcast({ type: "report_upsert", report: updated, serverTime: now });
+        return jsonResponse({ ok: true, removed: false, report: updated });
+      }
+
+      if (row.reporter_hash !== ipHash || now - Number(row.created_at) > 60 * 1000) {
+        return jsonResponse({ error: "Undo window expired." }, 403);
+      }
+
+      this.ctx.storage.sql.exec("DELETE FROM spotter_reports WHERE id = ?", id);
+      this.ctx.storage.sql.exec(
+        "DELETE FROM spotter_rate_limits WHERE rowid IN (SELECT rowid FROM spotter_rate_limits WHERE ip_hash = ? ORDER BY ts DESC LIMIT 1)",
+        ipHash
+      );
+      await this.scheduleNextAlarm();
+      this.broadcast({ type: "report_remove", id, serverTime: now });
+      return jsonResponse({ ok: true, removed: true, id });
+    }
+
+    // Admin delete single pin
+    if (path === "/admin/delete" && request.method === "POST") {
+      const body = await request.json().catch(() => null);
+      const id = String(body?.id || "").trim();
+      if (!id) return jsonResponse({ error: "ID required" }, 400);
+      this.ctx.storage.sql.exec("DELETE FROM spotter_reports WHERE id = ?", id);
+      this.broadcast({ type: "report_remove", id, serverTime: now });
+      return jsonResponse({ ok: true, removedId: id });
+    }
+
+    // Admin clear all active pins
+    if (path === "/admin/clear" && request.method === "POST") {
+      const countRows = this.ctx.storage.sql.exec("SELECT COUNT(*) AS cnt FROM spotter_reports").toArray();
+      const clearedCount = Number(countRows[0]?.cnt || 0);
+      this.ctx.storage.sql.exec("DELETE FROM spotter_reports");
+      this.broadcast({ type: "clear_all", serverTime: now });
+      return jsonResponse({ ok: true, clearedCount });
+    }
+
+    return new Response("Not Found", { status: 404 });
+  }
+}
+
+// ─── Lightweight Widget Telemetry Helper (/api/widget) ──────────────────────
+
+function describeWmoSimple(code) {
+  if (code === 0) return "Clear";
+  if (code === 1) return "Mostly Clear";
+  if (code === 2) return "Partly Cloudy";
+  if (code === 3) return "Overcast";
+  if (code === 45 || code === 48) return "Fog";
+  if (code >= 51 && code <= 57) return "Drizzle";
+  if (code >= 61 && code <= 67) return "Rain";
+  if (code >= 71 && code <= 77) return "Snow";
+  if (code >= 80 && code <= 82) return "Rain Showers";
+  if (code === 85 || code === 86) return "Snow Showers";
+  if (code >= 95) return "Thunderstorms";
+  return "Cloudy";
+}
+
+function computeWidgetConfidence(ensemble) {
+  if (!ensemble || !Array.isArray(ensemble.gfsMax) || ensemble.gfsMax.length === 0) {
+    return { pct: null, label: "4-Model Sync" };
+  }
+  const vals = [ensemble.gfsMax[0], ensemble.ecmwfMax?.[0], ensemble.gemMax?.[0], ensemble.iconMax?.[0]]
+    .filter((v) => Number.isFinite(v));
+  if (vals.length < 2) return { pct: null, label: "4-Model Sync" };
+  const spread = Math.max(...vals) - Math.min(...vals);
+  const pct = Math.max(35, Math.min(98, Math.round(96 - spread * 5.5)));
+  const label = pct >= 85 ? `High (${pct}%)` : pct >= 65 ? `Moderate (${pct}%)` : `Split (${pct}%)`;
+  return { pct, label };
+}
+
+function computeWidgetRainEta(minutely15) {
+  const arr = minutely15?.precipitation;
+  if (!Array.isArray(arr) || arr.length === 0) {
+    return { eta: "Dry next 2h", totalIn: 0 };
+  }
+  const slice = arr.slice(0, 8);
+  const totalIn = Number(slice.reduce((a, b) => a + (Number.isFinite(b) ? b : 0), 0).toFixed(2));
+  const firstIdx = slice.findIndex((v) => Number(v) >= 0.01);
+  if (firstIdx === -1) return { eta: "Dry next 2h", totalIn };
+  if (firstIdx === 0) return { eta: "Precip now", totalIn };
+  return { eta: `Precip in ~${firstIdx * 15}m`, totalIn };
+}
+
+async function handleWidgetRequest(request, env, ctx, lat, lon) {
+  const bundleResp = await handleBundleRequest(request, env, ctx, lat, lon);
+  const bundle = await bundleResp.json().catch(() => null);
+  if (!bundle) {
+    return jsonResponse({ error: "Telemetry unavailable" }, 503, { "Access-Control-Allow-Origin": "*" }, true);
+  }
+
+  let spotterCount = 0;
+  try {
+    const stub = getSpotterStub(env);
+    if (stub) {
+      const sResp = await stub.fetch("https://spotter.internal/reports");
+      const sData = await sResp.json();
+      spotterCount = Array.isArray(sData?.reports) ? sData.reports.length : 0;
+    }
+  } catch {}
+
+  const ls = bundle.liveStation;
+  const cur = bundle.weather?.current;
+  const usePhysical = Boolean(ls && ls.isFreshAndLocal && Number.isFinite(ls.tempF));
+  const tempF = usePhysical ? ls.tempF : (Number.isFinite(cur?.temperature_2m) ? Number(cur.temperature_2m.toFixed(1)) : null);
+  const feelsLikeF = usePhysical ? (ls.feelsLikeF ?? ls.tempF) : (Number.isFinite(cur?.apparent_temperature) ? Number(cur.apparent_temperature.toFixed(1)) : tempF);
+  const windMph = usePhysical && Number.isFinite(ls.windSpeedMph) ? ls.windSpeedMph : (Number.isFinite(cur?.wind_speed_10m) ? Number(cur.wind_speed_10m.toFixed(1)) : null);
+  const windGustMph = usePhysical && Number.isFinite(ls.windGustMph) ? ls.windGustMph : (Number.isFinite(cur?.wind_gusts_10m) ? Number(cur.wind_gusts_10m.toFixed(1)) : null);
+  const condition = (usePhysical && ls.textDescription) ? ls.textDescription : describeWmoSimple(cur?.weather_code ?? 0);
+
+  const rain = computeWidgetRainEta(bundle.weather?.minutely_15);
+  const conf = computeWidgetConfidence(bundle.ensemble);
+  const cfs = bundle.usgs?.currentCfs ?? null;
+  const riverStatus = cfs === null ? "Unknown" : cfs >= 14000 ? "High Flow" : cfs >= 8000 ? "Elevated" : "Normal";
+  const nwsTake = Array.isArray(bundle.forecaster?.bullets) && bundle.forecaster.bullets.length > 0
+    ? bundle.forecaster.bullets[0]
+    : "Steady conditions — tap for full radar & 4-model forecast.";
+  const activeAlerts = Array.isArray(bundle.alerts) ? bundle.alerts.map((a) => a.event).filter(Boolean) : [];
+
+  const cf = request.cf || {};
+  const isDefault = Math.abs(lat - DEFAULT_LAT) < 0.05 && Math.abs(lon - DEFAULT_LON) < 0.05;
+  const locationName = isDefault
+    ? "Lake Wazeecha"
+    : (cf.city ? `${cf.city}${cf.regionCode ? `, ${cf.regionCode}` : ""}` : `${lat.toFixed(2)}, ${lon.toFixed(2)}`);
+
+  return jsonResponse(
+    {
+      version: WORKER_VERSION,
+      location: locationName,
+      lat: bundle.lat,
+      lon: bundle.lon,
+      updatedAt: bundle.generatedAt,
+      tempF,
+      feelsLikeF,
+      condition,
+      isPhysicalSensor: usePhysical,
+      sensorId: usePhysical ? ls.stationId : null,
+      windMph,
+      windGustMph,
+      rainEta: rain.eta,
+      precipNext2hIn: rain.totalIn,
+      riverCfs: cfs,
+      riverStageFt: bundle.usgs?.currentStageFt ?? null,
+      riverStatus,
+      confidencePct: conf.pct,
+      confidenceLabel: conf.label,
+      nwsTake,
+      activeAlerts,
+      spotterCount,
+    },
+    200,
+    {
+      "Cache-Control": "public, max-age=120, stale-while-revalidate=180",
+      "Access-Control-Allow-Origin": "*",
+    }
+  );
 }
 
 // ─── Main Worker Fetch & Scheduled Entrypoints ──────────────────────────────
@@ -1601,6 +2802,104 @@ export default {
           { "Cache-Control": "no-cache, no-store, must-revalidate" },
           true
         );
+      }
+
+      // 0b. Zero-Prompt Cloudflare Edge Location Hint (request.cf, Lake Wazeecha fallback)
+      if (path === "/api/cf" && request.method === "GET") {
+        const cf = request.cf || {};
+        const cfLat = parseFloat(cf.latitude);
+        const cfLon = parseFloat(cf.longitude);
+        const hasValidCf = Number.isFinite(cfLat) && Number.isFinite(cfLon) && (Math.abs(cfLat) > 0.01 || Math.abs(cfLon) > 0.01) && Boolean(cf.city);
+        return jsonResponse(
+          {
+            city: hasValidCf ? cf.city : "Lake Wazeecha",
+            region: hasValidCf ? (cf.regionCode || cf.region || "") : "WI",
+            country: hasValidCf ? (cf.country || "US") : "US",
+            lat: hasValidCf ? Number(cfLat.toFixed(4)) : DEFAULT_LAT,
+            lon: hasValidCf ? Number(cfLon.toFixed(4)) : DEFAULT_LON,
+            isFallback: !hasValidCf,
+          },
+          200,
+          { "Cache-Control": "no-store" },
+          true
+        );
+      }
+
+      // 0c. Lightweight Widget JSON Endpoint (/api/widget for iOS Scriptable & quick clients)
+      if (path === "/api/widget" && request.method === "GET") {
+        const cf = request.cf || {};
+        const qLat = url.searchParams.get("lat");
+        const qLon = url.searchParams.get("lon");
+        const lat = qLat !== null ? parseFloat(qLat) : (Number.isFinite(parseFloat(cf.latitude)) ? parseFloat(cf.latitude) : DEFAULT_LAT);
+        const lon = qLon !== null ? parseFloat(qLon) : (Number.isFinite(parseFloat(cf.longitude)) ? parseFloat(cf.longitude) : DEFAULT_LON);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+          return jsonResponse({ error: "Invalid lat/lon" }, 400, { "Access-Control-Allow-Origin": "*" }, true);
+        }
+        return handleWidgetRequest(request, env, ctx, lat, lon);
+      }
+
+      // 0d. Live Spotter Real-Time WebSocket & REST API (SpotterDO)
+      if (path === "/api/spotter/ws") {
+        if (!verifySameOrigin(request, url, true)) {
+          return jsonResponse({ error: "Cross-origin WebSocket blocked." }, 403, {}, true);
+        }
+        const stub = getSpotterStub(env);
+        if (!stub) return jsonResponse({ error: "Spotter service unavailable." }, 503, {}, true);
+        return stub.fetch(new Request("https://spotter.internal/ws", { headers: request.headers }));
+      }
+
+      if (path === "/api/spotter/reports" && request.method === "GET") {
+        const stub = getSpotterStub(env);
+        if (!stub) return jsonResponse({ reports: [], connectedClients: 0 }, 200, {}, true);
+        return stub.fetch("https://spotter.internal/reports");
+      }
+
+      if (path === "/api/spotter/report" && request.method === "POST") {
+        if (!verifySameOrigin(request, url, true)) {
+          return jsonResponse({ error: "Cross-origin spotter report blocked." }, 403, {}, true);
+        }
+        const stub = getSpotterStub(env);
+        if (!stub) return jsonResponse({ error: "Spotter service unavailable." }, 503, {}, true);
+        const parsed = await readJsonBody(request, 8192);
+        if (!parsed.ok) return parsed.response;
+        const ipHash = await getClientIpHash(request, env, "ratelimit");
+        return stub.fetch("https://spotter.internal/report", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...parsed.data, ipHash }),
+        });
+      }
+
+      if (path === "/api/spotter/vote" && request.method === "POST") {
+        if (!verifySameOrigin(request, url, true)) {
+          return jsonResponse({ error: "Cross-origin spotter vote blocked." }, 403, {}, true);
+        }
+        const stub = getSpotterStub(env);
+        if (!stub) return jsonResponse({ error: "Spotter service unavailable." }, 503, {}, true);
+        const parsed = await readJsonBody(request, 4096);
+        if (!parsed.ok) return parsed.response;
+        const ipHash = await getClientIpHash(request, env, "ratelimit");
+        return stub.fetch("https://spotter.internal/vote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...parsed.data, ipHash }),
+        });
+      }
+
+      if (path === "/api/spotter/undo" && request.method === "POST") {
+        if (!verifySameOrigin(request, url, true)) {
+          return jsonResponse({ error: "Cross-origin undo blocked." }, 403, {}, true);
+        }
+        const stub = getSpotterStub(env);
+        if (!stub) return jsonResponse({ error: "Spotter service unavailable." }, 503, {}, true);
+        const parsed = await readJsonBody(request, 4096);
+        if (!parsed.ok) return parsed.response;
+        const ipHash = await getClientIpHash(request, env, "ratelimit");
+        return stub.fetch("https://spotter.internal/undo", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...parsed.data, ipHash }),
+        });
       }
 
       // 1. Unified Edge-Cached Telemetry Bundle
@@ -1668,6 +2967,7 @@ export default {
 
         const existing = await env.waz_analytics.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
         if (existing) {
+          await verifyPassword(password, DUMMY_PBKDF2_HASH);
           await logAudit(env, { eventType: "register_failed", actorEmail: email, actorType: "anonymous", ipHash, userAgent: ua, success: false, detail: "Duplicate email" });
           return jsonResponse({ error: "An account with this email already exists." }, 409, {}, true);
         }
@@ -1759,21 +3059,27 @@ export default {
         }
 
         if (row.is_disabled === 1) {
+          await verifyPassword(password, DUMMY_PBKDF2_HASH);
           await logAudit(env, { eventType: "login_disabled", actorUserId: row.id, actorEmail: row.email, actorType: "user", ipHash, userAgent: ua, success: false, detail: "Account disabled" });
-          return jsonResponse({ error: "This account has been disabled. Contact the administrator." }, 403, {}, true);
+          return jsonResponse({ error: "Invalid email or password." }, 401, {}, true);
         }
 
         const nowMs = Date.now();
         const nowIso = new Date(nowMs).toISOString();
         if (row.locked_until && row.locked_until > nowIso) {
+          await verifyPassword(password, DUMMY_PBKDF2_HASH);
           const remainMin = Math.max(1, Math.ceil((Date.parse(row.locked_until) - nowMs) / 60000));
           await logAudit(env, { eventType: "login_locked", actorUserId: row.id, actorEmail: row.email, actorType: "user", ipHash, userAgent: ua, success: false, detail: `Locked (${remainMin}m left)` });
-          return jsonResponse({ error: `Account temporarily locked due to repeated failed attempts. Try again in ${remainMin} min.` }, 423, {}, true);
+          return jsonResponse({ error: "Invalid email or password." }, 401, {}, true);
         }
 
         const passwordOk = await verifyPassword(password, row.password_hash);
         if (!passwordOk) {
-          const nextFails = (row.failed_login_attempts || 0) + 1;
+          const inc = await env.waz_analytics
+            .prepare("UPDATE users SET failed_login_attempts = failed_login_attempts + 1 WHERE id = ? RETURNING failed_login_attempts")
+            .bind(row.id)
+            .first();
+          const nextFails = Number(inc?.failed_login_attempts || (row.failed_login_attempts || 0) + 1);
           let lockUntilIso = null;
           let lockMinutes = 0;
           if (nextFails >= 10) lockMinutes = 24 * 60;
@@ -1782,12 +3088,11 @@ export default {
 
           if (lockMinutes > 0) {
             lockUntilIso = new Date(nowMs + lockMinutes * 60 * 1000).toISOString();
+            await env.waz_analytics
+              .prepare("UPDATE users SET locked_until = ? WHERE id = ?")
+              .bind(lockUntilIso, row.id)
+              .run();
           }
-
-          await env.waz_analytics
-            .prepare("UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE id = ?")
-            .bind(nextFails, lockUntilIso, row.id)
-            .run();
 
           await logAudit(env, {
             eventType: lockUntilIso ? "login_locked" : "login_failed",
@@ -1800,9 +3105,6 @@ export default {
             detail: lockUntilIso ? `Failed #${nextFails}; locked ${lockMinutes}m` : `Failed #${nextFails}`,
           });
 
-          if (lockUntilIso) {
-            return jsonResponse({ error: `Too many failed attempts. Account locked for ${lockMinutes} minutes.` }, 423, {}, true);
-          }
           return jsonResponse({ error: "Invalid email or password." }, 401, {}, true);
         }
 
@@ -1938,16 +3240,11 @@ export default {
         const ipHash = await getClientIpHash(request, env, "daily");
         const newHash = await hashPassword(newPassword);
 
-        await env.waz_analytics
-          .prepare("UPDATE users SET password_hash = ?, password_updated_at = ? WHERE id = ?")
-          .bind(newHash, nowIso, auth.user.id)
-          .run();
-
-        // Revoke ALL existing sessions (including old current session) and rotate to a fresh session
-        const rev = await env.waz_analytics
-          .prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL")
-          .bind(nowIso, auth.user.id)
-          .run();
+        // Atomically update password + revoke ALL existing sessions, then rotate to a fresh session
+        const [, rev] = await env.waz_analytics.batch([
+          env.waz_analytics.prepare("UPDATE users SET password_hash = ?, password_updated_at = ? WHERE id = ?").bind(newHash, nowIso, auth.user.id),
+          env.waz_analytics.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(nowIso, auth.user.id),
+        ]);
         const newSession = await createSession(env, request, auth.user, ipHash);
 
         await logAudit(env, {
@@ -2021,14 +3318,18 @@ export default {
         if (!label || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
           return jsonResponse({ error: "Valid label, lat (-90..90), and lon (-180..180) are required." }, 400, {}, true);
         }
-        if (isDefault) {
-          await env.waz_analytics.prepare("UPDATE saved_locations SET is_default = 0 WHERE user_id = ?").bind(auth.user.id).run();
-        }
         const id = crypto.randomUUID();
-        await env.waz_analytics
+        const insertLocStmt = env.waz_analytics
           .prepare("INSERT INTO saved_locations (id, user_id, label, city_name, zip_code, lat, lon, is_default, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-          .bind(id, auth.user.id, label, cityName, zipCode || null, lat, lon, isDefault, new Date().toISOString())
-          .run();
+          .bind(id, auth.user.id, label, cityName, zipCode || null, lat, lon, isDefault, new Date().toISOString());
+        if (isDefault) {
+          await env.waz_analytics.batch([
+            env.waz_analytics.prepare("UPDATE saved_locations SET is_default = 0 WHERE user_id = ?").bind(auth.user.id),
+            insertLocStmt,
+          ]);
+        } else {
+          await insertLocStmt.run();
+        }
         return jsonResponse({ id, locations: await getUserLocations(env, auth.user.id) }, 201, {}, true);
       }
 
@@ -2039,8 +3340,10 @@ export default {
         const auth = await getAuthenticatedSession(request, env, ctx);
         if (!auth) return jsonResponse({ error: "Unauthorized" }, 401, {}, true);
         const id = path.slice("/api/locations/".length, -"/default".length);
-        await env.waz_analytics.prepare("UPDATE saved_locations SET is_default = 0 WHERE user_id = ?").bind(auth.user.id).run();
-        await env.waz_analytics.prepare("UPDATE saved_locations SET is_default = 1 WHERE id = ? AND user_id = ?").bind(id, auth.user.id).run();
+        await env.waz_analytics.batch([
+          env.waz_analytics.prepare("UPDATE saved_locations SET is_default = 0 WHERE user_id = ?").bind(auth.user.id),
+          env.waz_analytics.prepare("UPDATE saved_locations SET is_default = 1 WHERE id = ? AND user_id = ?").bind(id, auth.user.id),
+        ]);
         return jsonResponse({ locations: await getUserLocations(env, auth.user.id) }, 200, {}, true);
       }
 
@@ -2059,6 +3362,11 @@ export default {
       if (path === "/subscribe" && request.method === "POST") {
         if (!verifySameOrigin(request, url, true)) {
           return jsonResponse({ error: "Cross-origin subscription blocked." }, 403, {}, true);
+        }
+        const rlIp = await getClientIpHash(request, env, "ratelimit");
+        const rl = await consumeRateLimit(env, `ip_sub:${rlIp}`, 15, 15 * 60 * 1000, 15 * 60 * 1000);
+        if (!rl.allowed) {
+          return jsonResponse({ error: "Too many subscription requests." }, 429, { "Retry-After": String(rl.retryAfterSec) }, true);
         }
         const parsed = await readJsonBody(request);
         if (!parsed.ok) return parsed.response;
@@ -2119,6 +3427,11 @@ export default {
           if (!verifySameOrigin(request, url, true)) {
             return jsonResponse({ error: "Cross-origin telemetry blocked." }, 403, {}, true);
           }
+          const rlIp = await getClientIpHash(request, env, "ratelimit");
+          const rl = await consumeRateLimit(env, `ip_an:${rlIp}`, 60, 60 * 1000, 60 * 1000);
+          if (!rl.allowed) {
+            return jsonResponse({ error: "Telemetry rate limited." }, 429, { "Retry-After": String(rl.retryAfterSec) }, true);
+          }
           const parsed = await readJsonBody(request, 8192);
           if (!parsed.ok) return parsed.response;
           const payload = parsed.data;
@@ -2176,16 +3489,33 @@ export default {
       // 9. Static Blazor WASM Assets + SPA Fallback
       try {
         const assetResp = await env.ASSETS.fetch(request);
-        if (path === "/sw.js" || path === "/index.html" || path === "/") {
-          const headers = new Headers(assetResp.headers);
+        const headers = new Headers(assetResp.headers);
+        for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+          if (!headers.has(k)) headers.set(k, v);
+        }
+        const ct = headers.get("Content-Type") || "";
+        if (path === "/sw.js" || path === "/index.html" || path === "/" || ct.includes("text/html")) {
           headers.set("Cache-Control", "no-cache, no-store, must-revalidate");
-          return new Response(assetResp.body, {
+        }
+        // Keep index.html waz-build meta tag guaranteed in sync with APP_BUILD_VERSION (zero forced-reload drift)
+        if (assetResp.ok && ct.includes("text/html")) {
+          const html = await assetResp.text();
+          const synced = html.replace(
+            /<meta\s+name="waz-build"\s+content="[^"]*"\s*\/?>/i,
+            `<meta name="waz-build" content="${APP_BUILD_VERSION}" />`
+          );
+          headers.delete("Content-Length");
+          return new Response(synced, {
             status: assetResp.status,
             statusText: assetResp.statusText,
             headers,
           });
         }
-        return assetResp;
+        return new Response(assetResp.body, {
+          status: assetResp.status,
+          statusText: assetResp.statusText,
+          headers,
+        });
       } catch {
         return new Response("Not Found", { status: 404, headers: SECURITY_HEADERS });
       }

@@ -79,7 +79,7 @@
                     <div>
                         <div class="admin-title">WaZWeather Admin Cockpit</div>
                         <div class="admin-sub">
-                            @(_overview?.Runtime?.WorkerVersion ?? "v6.1") ·
+                            @(_overview?.Runtime?.WorkerVersion ?? "v7.2") ·
                             @(_overview?.Actor?.Type == "admin_bearer" ? "Operator Bearer" : $"Session: {_overview?.Actor?.Email ?? AppState.CurrentUser?.Email}")
                         </div>
                     </div>
@@ -142,10 +142,87 @@
             <!-- Main Cockpit Tabs -->
             <nav class="admin-tabs">
                 <button class="tab-btn @(_tab == "users" ? "active" : "")" @onclick='() => SwitchTabAsync("users")'>👥 Users &amp; Sessions</button>
+                <button class="tab-btn @(_tab == "spotter" ? "active" : "")" @onclick='() => SwitchTabAsync("spotter")'>🚨 Spotter Pins (@_spotters.Count)</button>
                 <button class="tab-btn @(_tab == "push" ? "active" : "")" @onclick='() => SwitchTabAsync("push")'>🔔 Push &amp; Alerts</button>
                 <button class="tab-btn @(_tab == "cron" ? "active" : "")" @onclick='() => SwitchTabAsync("cron")'>⏱️ Cron, AI &amp; FDD</button>
                 <button class="tab-btn @(_tab == "analytics" ? "active" : "")" @onclick='() => SwitchTabAsync("analytics")'>📊 Analytics &amp; Audit</button>
             </nav>
+
+            <!-- TAB: LIVE SPOTTER MODERATION -->
+            @if (_tab == "spotter")
+            {
+                <div class="admin-panel">
+                    <div class="admin-panel-hdr">
+                        <div>
+                            <h2>🚨 Active Spotter Pins (@_spotters.Count)</h2>
+                            <div class="admin-sub">Hibernating SpotterDO SQLite board · @_spotterWsClients live map WebSocket(s) connected</div>
+                        </div>
+                        <div class="admin-inline-actions">
+                            <button class="btn-secondary" @onclick="LoadSpottersAsync" disabled="@_busy">↻ Reload Pins</button>
+                            @if (_confirmClearSpotters)
+                            {
+                                <button class="btn-danger" @onclick="ClearAllSpottersAsync" disabled="@_busy">Confirm Clear All?</button>
+                                <button class="btn-secondary" @onclick="() => _confirmClearSpotters = false">Cancel</button>
+                            }
+                            else
+                            {
+                                <button class="btn-danger" @onclick="() => _confirmClearSpotters = true" disabled="@(_busy || _spotters.Count == 0)">Clear All Pins</button>
+                            }
+                        </div>
+                    </div>
+
+                    @if (_spotters.Count == 0)
+                    {
+                        <div class="admin-empty">No active spotter reports on the map right now.</div>
+                    }
+                    else
+                    {
+                        <div class="admin-table-wrap">
+                            <table class="admin-table">
+                                <thead>
+                                    <tr>
+                                        <th>Category</th>
+                                        <th>Coordinates / Direction</th>
+                                        <th>Votes</th>
+                                        <th>Expires In</th>
+                                        <th>Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var sp in _spotters)
+                                    {
+                                        var minsLeft = Math.Max(0, (int)Math.Round((sp.ExpiresAt - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) / 60000.0));
+                                        <tr>
+                                            <td>
+                                                <div style="font-weight:800;color:#fff;">@sp.Emoji @sp.Label</div>
+                                                <div class="admin-mono">@(sp.Id.Length >= 8 ? sp.Id[..8] : sp.Id)</div>
+                                            </td>
+                                            <td class="admin-mono">
+                                                @($"{sp.Lat:F4}, {sp.Lon:F4}")
+                                                @if (!string.IsNullOrEmpty(sp.HeadingLabel))
+                                                {
+                                                    <div style="color:#38bdf8;">@sp.HeadingLabel</div>
+                                                }
+                                            </td>
+                                            <td>
+                                                <span class="badge badge-green">×@sp.Confirmations conf</span>
+                                                @if (sp.GoneVotes > 0)
+                                                {
+                                                    <span class="badge badge-amber" style="margin-left:4px;">@sp.GoneVotes/2 gone</span>
+                                                }
+                                            </td>
+                                            <td class="admin-mono">@minsLeft min</td>
+                                            <td>
+                                                <button class="btn-danger btn-xs" @onclick="() => DeleteSpotterAsync(sp.Id)" disabled="@_busy">Remove</button>
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </div>
+            }
 
             <!-- TAB 1: USERS & SESSIONS -->
             @if (_tab == "users")
@@ -242,7 +319,15 @@
                                                     }
                                                     <button class="btn-secondary btn-xs" @onclick="() => RevokeAllUserSessionsAsync(u)">Kick (@u.ActiveSessions)</button>
                                                     <button class="btn-secondary btn-xs" @onclick="() => StartResetPassword(u)">Reset PW</button>
-                                                    <button class="btn-danger btn-xs" @onclick="() => DeleteUserAsync(u)">Delete</button>
+                                                    @if (_confirmDeleteUserId == u.Id)
+                                                    {
+                                                        <button class="btn-danger btn-xs" @onclick="() => DeleteUserAsync(u)">Confirm Delete?</button>
+                                                        <button class="btn-secondary btn-xs" @onclick="() => _confirmDeleteUserId = null">Cancel</button>
+                                                    }
+                                                    else
+                                                    {
+                                                        <button class="btn-danger btn-xs" @onclick="() => _confirmDeleteUserId = u.Id">Delete</button>
+                                                    }
                                                 </div>
                                                 @if (_resetUserId == u.Id)
                                                 {
@@ -493,7 +578,15 @@
                             </div>
                             <div style="display:flex;gap:8px;">
                                 <button class="btn-secondary" style="flex:1;" @onclick="() => RunPruneAsync(true)" disabled="@_busy">Preview Counts</button>
-                                <button class="btn-danger" style="flex:1;padding:10px;" @onclick="() => RunPruneAsync(false)" disabled="@_busy">Prune Stale Rows</button>
+                                @if (_confirmPrune)
+                                {
+                                    <button class="btn-danger" style="flex:1;padding:10px;" @onclick="() => RunPruneAsync(false)" disabled="@_busy">Confirm Prune?</button>
+                                    <button class="btn-secondary" @onclick="() => _confirmPrune = false">Cancel</button>
+                                }
+                                else
+                                {
+                                    <button class="btn-danger" style="flex:1;padding:10px;" @onclick="() => _confirmPrune = true" disabled="@_busy">Prune Stale Rows</button>
+                                }
                             </div>
                             @if (_lastPruneResult is not null)
                             {
@@ -503,7 +596,7 @@
                                     @if (counts is not null)
                                     {
                                         <div class="admin-mono" style="margin-top:6px;">
-                                            Analytics: @counts.Analytics · Notifications: @counts.Notifications · Sessions: @counts.Sessions · Audit: @(counts.AuditLog + counts.AuditLogSnake) · RateLimits: @(counts.RateLimits + counts.RateLimitsSnake)
+                                            Analytics: @counts.Analytics · Notifications: @counts.Notifications · Sessions: @counts.Sessions · Audit: @(counts.AuditLog + counts.AuditLogSnake) · RateLimits: @(counts.RateLimits + counts.RateLimitsSnake) · Cache: @(counts.BundleCache + counts.BundleCacheSnake)
                                         </div>
                                     }
                                 </div>
@@ -646,6 +739,8 @@
     private List<AdminUserRow> _users = new();
     private List<AdminSessionRow> _sessions = new();
     private List<AdminSubscriptionRow> _subscriptions = new();
+    private List<SpotterReportDto> _spotters = new();
+    private int _spotterWsClients;
 
     private string _userFilter = "";
     private bool _showCreateUser;
@@ -656,6 +751,9 @@
 
     private string? _resetUserId;
     private string _resetPasswordVal = "";
+    private string? _confirmDeleteUserId;
+    private bool _confirmClearSpotters;
+    private bool _confirmPrune;
 
     private string _pushTitle = "";
     private string _pushMessage = "";
@@ -671,7 +769,14 @@
     protected override async Task OnInitializedAsync()
     {
         await AppState.RefreshAuthAsync();
-        await TryLoadAuthorizedAsync();
+        if (AppState.CurrentUser?.Role == "admin" || AdminApi.HasBearerSecret)
+        {
+            await TryLoadAuthorizedAsync();
+        }
+        else
+        {
+            _authorized = false;
+        }
         _checkingAuth = false;
     }
 
@@ -779,6 +884,9 @@
     private async Task SwitchTabAsync(string tab)
     {
         _tab = tab;
+        _confirmDeleteUserId = null;
+        _confirmClearSpotters = false;
+        _confirmPrune = false;
         await LoadActiveTabDataAsync();
     }
 
@@ -790,11 +898,48 @@
             var sess = await AdminApi.GetSessionsAsync();
             if (sess.Ok && sess.Data is not null) _sessions = sess.Data.Sessions;
         }
+        else if (_tab == "spotter")
+        {
+            await LoadSpottersAsync();
+        }
         else if (_tab == "push")
         {
             var subs = await AdminApi.GetSubscriptionsAsync();
             if (subs.Ok && subs.Data is not null) _subscriptions = subs.Data.Subscriptions;
         }
+    }
+
+    private async Task LoadSpottersAsync()
+    {
+        var res = await AdminApi.GetSpottersAsync();
+        if (res.Ok && res.Data is not null)
+        {
+            _spotters = res.Data.Reports;
+            _spotterWsClients = res.Data.ConnectedClients;
+        }
+        else
+        {
+            ShowToast(res.Error ?? "Failed to load spotter pins.", true);
+        }
+    }
+
+    private async Task DeleteSpotterAsync(string id)
+    {
+        _busy = true;
+        var res = await AdminApi.DeleteSpotterAsync(id);
+        _busy = false;
+        if (!res.Ok) ShowToast(res.Error ?? "Failed to remove spotter pin.", true);
+        else { ShowToast("Spotter pin removed.", false); await LoadSpottersAsync(); }
+    }
+
+    private async Task ClearAllSpottersAsync()
+    {
+        _confirmClearSpotters = false;
+        _busy = true;
+        var res = await AdminApi.ClearAllSpottersAsync();
+        _busy = false;
+        if (!res.Ok) ShowToast(res.Error ?? "Failed to clear spotter pins.", true);
+        else { ShowToast($"Cleared {res.Data?.ClearedCount ?? 0} active spotter pin(s).", false); await LoadSpottersAsync(); }
     }
 
     private async Task LoadUsersAsync()
@@ -873,6 +1018,7 @@
 
     private async Task DeleteUserAsync(AdminUserRow u)
     {
+        _confirmDeleteUserId = null;
         var res = await AdminApi.DeleteUserAsync(u.Id);
         if (!res.Ok) ShowToast(res.Error ?? "Delete failed.", true);
         else { ShowToast($"Deleted user {u.Email}.", false); await RefreshAllAsync(); }
@@ -918,6 +1064,7 @@
 
     private async Task RunPruneAsync(bool dryRun)
     {
+        if (!dryRun) _confirmPrune = false;
         _busy = true;
         var res = await AdminApi.PruneAsync(_pruneAnalyticsDays, _pruneNotifDays, _pruneAuditDays, dryRun);
         _busy = false;

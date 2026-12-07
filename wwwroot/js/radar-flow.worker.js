@@ -150,16 +150,20 @@ async function computeRainVector(lat, lon, isCustomPin) {
     }
   }
 
-  const prefix = isCustomPin ? "Pin ETA" : intensity === 2 ? "Heavy Cell" : "Precip Band";
-  let headline = isCustomPin ? "Pin Dry · No Incoming Echoes" : "Dry · Radar Clear Nearby";
-  let subtext = "IEM NEXRAD optical flow · Tap map for custom pin";
+  let headline = isCustomPin ? "Clear at pinned spot" : "Clear nearby";
+  let subtext = isCustomPin
+    ? "No incoming rain or snow on radar"
+    : "No rain or snow nearby · Tap map to check any spot";
 
   if (rainImminent && etaMinutes === 0) {
-    headline = intensity === 2 ? "Heavy Precip Overhead Now" : "Precip Overhead Now";
-    subtext = speedMph > 0 ? `Moving @ ${speedMph} mph · Tap map to check nearby ETA` : "Active radar echo at location";
+    headline = isCustomPin
+      ? (intensity === 2 ? "Heavy rain/snow at pin now" : "Rain or snow at pin now")
+      : (intensity === 2 ? "Heavy rain/snow here now" : "Rain or snow here now");
+    subtext = speedMph > 0 ? `Moving ${speedMph} mph · Tap map to check another spot` : "Active radar echo right overhead";
   } else if (rainImminent && etaMinutes !== null) {
-    headline = `${prefix} · Hits in ~${etaMinutes} min`;
-    subtext = `${distMiles} mi ${bearing} @ ${speedMph} mph · Tap map to move pin`;
+    const label = isCustomPin ? "Pinned spot" : intensity === 2 ? "Heavy storm" : "Rain/snow";
+    headline = `${label} · Arrives in ~${etaMinutes} min`;
+    subtext = `${distMiles} mi ${bearing} · Moving ${speedMph} mph`;
   }
 
   return {

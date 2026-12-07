@@ -10,6 +10,7 @@ custom_domain = true
 directory = "publish/wwwroot"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
+run_worker_first = ["/", "/index.html", "/sw.js", "/api/*", "/subscribe", "/unsubscribe", "/check-weather"]
 
 [[d1_databases]]
 binding = "waz_analytics"
@@ -21,3 +22,11 @@ binding = "AI"
 
 [triggers]
 crons = ["*/15 * * * *"]
+
+[[durable_objects.bindings]]
+name = "SPOTTER_DO"
+class_name = "SpotterDO"
+
+[[migrations]]
+tag = "v1_spotter_do"
+new_sqlite_classes = ["SpotterDO"]

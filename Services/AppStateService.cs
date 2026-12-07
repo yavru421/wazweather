@@ -39,6 +39,7 @@ public sealed class AppStateService
 
     public async Task InitializeAsync()
     {
+        bool hasSavedLocalLoc = false;
         // 1. Load local fallback prefs first for instant paint
         try
         {
@@ -54,6 +55,7 @@ public sealed class AppStateService
                 var loc = System.Text.Json.JsonSerializer.Deserialize<SavedLocation>(savedLocJson);
                 if (loc is not null && loc.Lat != 0)
                 {
+                    hasSavedLocalLoc = true;
                     ActiveLat = loc.Lat;
                     ActiveLon = loc.Lon;
                     ActiveLabel = string.IsNullOrWhiteSpace(loc.Label) ? loc.CityName : loc.Label;
@@ -65,6 +67,24 @@ public sealed class AppStateService
 
         // 2. Check authenticated D1 session cookie
         await RefreshAuthAsync();
+
+        // 2b. Zero-Prompt Cloudflare Edge Auto-Location (request.cf) for first-time visitors
+        if (!hasSavedLocalLoc && CurrentUser is null && !GpsAutoMode)
+        {
+            try
+            {
+                var cf = await _http.GetFromJsonAsync<CfLocationHint>("/api/cf");
+                if (cf is { IsFallback: false } && Math.Abs(cf.Lat) > 0.01 && !string.IsNullOrWhiteSpace(cf.City))
+                {
+                    ActiveLat = cf.Lat;
+                    ActiveLon = cf.Lon;
+                    ActiveLabel = cf.City;
+                    ActiveSubLabel = string.IsNullOrWhiteSpace(cf.Region) ? cf.Country : $"{cf.City}, {cf.Region}";
+                    Notify();
+                }
+            }
+            catch { /* keep Lake Wazeecha default */ }
+        }
 
         // 3. Fetch live bundle for active location
         await LoadBundleAsync();
@@ -188,44 +208,134 @@ public sealed class AppStateService
                     defaultRadarLayer = ActiveRadarLayer
                 })
             };
-            await _http.SendAsync(req);
+            using var resp = await _http.SendAsync(req);
+            if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            {
+                HandleUnauthorized();
+            }
+        }
+        catch { }
+    }
+
+    private void HandleUnauthorized()
+    {
+        CurrentUser = null;
+        SavedLocations = new();
+        Notify();
+    }
+
+    private async Task ClearLocalPrefsAsync()
+    {
+        try
+        {
+            await _js.InvokeVoidAsync("localStorage.removeItem", "waz_units");
+            await _js.InvokeVoidAsync("localStorage.removeItem", "waz_gps_auto");
+            await _js.InvokeVoidAsync("localStorage.removeItem", "waz_active_loc");
         }
         catch { }
     }
 
     public async Task<(bool Ok, string? Error)> RegisterAsync(string email, string displayName, string password)
     {
-        var resp = await _http.PostAsJsonAsync("/api/auth/register", new { email, displayName, password });
-        var data = await resp.Content.ReadFromJsonAsync<AuthMeResponse>();
-        if (!resp.IsSuccessStatusCode || data is not { Authenticated: true, User: not null })
+        try
         {
-            return (false, data?.Error ?? "Registration failed.");
+            var prevUnits = TempUnits;
+            var prevGps = GpsAutoMode;
+            var prevLayer = ActiveRadarLayer;
+            var prevLat = ActiveLat;
+            var prevLon = ActiveLon;
+            var prevLabel = ActiveLabel;
+            var prevSub = ActiveSubLabel;
+
+            using var resp = await _http.PostAsJsonAsync("/api/auth/register", new { email, displayName, password });
+            AuthMeResponse? data = null;
+            try { data = await resp.Content.ReadFromJsonAsync<AuthMeResponse>(); } catch { }
+            if (!resp.IsSuccessStatusCode || data is not { Authenticated: true, User: not null })
+            {
+                return (false, data?.Error ?? $"Registration failed (HTTP {(int)resp.StatusCode}).");
+            }
+
+            CurrentUser = data.User;
+            SavedLocations = data.Locations ?? new();
+
+            // Migrate guest preferences & active location to newly created account
+            if (prevUnits != "F" || prevGps || prevLayer != "radar")
+            {
+                TempUnits = prevUnits;
+                GpsAutoMode = prevGps;
+                ActiveRadarLayer = prevLayer;
+                await SavePreferencesAsync();
+            }
+            if (Math.Abs(prevLat - DefaultLat) > 0.02 || Math.Abs(prevLon - DefaultLon) > 0.02)
+            {
+                await SaveLocationAsync(prevLabel, string.IsNullOrWhiteSpace(prevSub) ? prevLabel : prevSub, null, prevLat, prevLon, true);
+            }
+
+            Notify();
+            return (true, null);
         }
-        CurrentUser = data.User;
-        SavedLocations = data.Locations ?? new();
-        Notify();
-        return (true, null);
+        catch (Exception ex)
+        {
+            return (false, $"Network error: {ex.Message}");
+        }
     }
 
     public async Task<(bool Ok, string? Error)> LoginAsync(string email, string password)
     {
-        var resp = await _http.PostAsJsonAsync("/api/auth/login", new { email, password });
-        var data = await resp.Content.ReadFromJsonAsync<AuthMeResponse>();
-        if (!resp.IsSuccessStatusCode || data is not { Authenticated: true, User: not null })
+        try
         {
-            return (false, data?.Error ?? "Invalid email or password.");
+            using var resp = await _http.PostAsJsonAsync("/api/auth/login", new { email, password });
+            AuthMeResponse? data = null;
+            try { data = await resp.Content.ReadFromJsonAsync<AuthMeResponse>(); } catch { }
+            if (!resp.IsSuccessStatusCode || data is not { Authenticated: true, User: not null })
+            {
+                return (false, data?.Error ?? "Invalid email or password.");
+            }
+
+            CurrentUser = data.User;
+            SavedLocations = data.Locations ?? new();
+            TempUnits = data.User.TempUnits is "C" ? "C" : "F";
+            GpsAutoMode = data.User.GpsAutoMode;
+            ActiveRadarLayer = string.IsNullOrWhiteSpace(data.User.DefaultRadarLayer) ? "radar" : data.User.DefaultRadarLayer;
+
+            try
+            {
+                await _js.InvokeVoidAsync("localStorage.setItem", "waz_units", TempUnits);
+                await _js.InvokeVoidAsync("localStorage.setItem", "waz_gps_auto", GpsAutoMode ? "1" : "0");
+            }
+            catch { }
+
+            var def = SavedLocations.FirstOrDefault(l => l.IsDefault == 1) ?? SavedLocations.FirstOrDefault();
+            bool locChanged = false;
+            if (def is not null && !GpsAutoMode)
+            {
+                if (Math.Abs(ActiveLat - def.Lat) > 0.005 || Math.Abs(ActiveLon - def.Lon) > 0.005)
+                {
+                    locChanged = true;
+                }
+                ActiveLat = def.Lat;
+                ActiveLon = def.Lon;
+                ActiveLabel = def.Label;
+                ActiveSubLabel = def.CityName;
+            }
+
+            Notify();
+            if (locChanged)
+            {
+                await LoadBundleAsync();
+            }
+            return (true, null);
         }
-        CurrentUser = data.User;
-        SavedLocations = data.Locations ?? new();
-        TempUnits = data.User.TempUnits is "C" ? "C" : "F";
-        GpsAutoMode = data.User.GpsAutoMode;
-        Notify();
-        return (true, null);
+        catch (Exception ex)
+        {
+            return (false, $"Network error: {ex.Message}");
+        }
     }
 
     public async Task LogoutAsync()
     {
         try { await _http.PostAsync("/api/auth/logout", null); } catch { }
+        await ClearLocalPrefsAsync();
         CurrentUser = null;
         SavedLocations = new();
         Notify();
@@ -235,9 +345,11 @@ public sealed class AppStateService
     {
         try
         {
-            var resp = await _http.PostAsync("/api/auth/logout-all", null);
-            var data = await resp.Content.ReadFromJsonAsync<ApiActionResponse>();
+            using var resp = await _http.PostAsync("/api/auth/logout-all", null);
+            ApiActionResponse? data = null;
+            try { data = await resp.Content.ReadFromJsonAsync<ApiActionResponse>(); } catch { }
             if (!resp.IsSuccessStatusCode) return (false, data?.Error ?? "Failed to sign out all devices.");
+            await ClearLocalPrefsAsync();
             CurrentUser = null;
             SavedLocations = new();
             Notify();
@@ -246,6 +358,27 @@ public sealed class AppStateService
         catch (Exception ex)
         {
             return (false, ex.Message);
+        }
+    }
+
+    public async Task<List<UserSessionDto>> GetMySessionsAsync()
+    {
+        if (CurrentUser is null) return new();
+        try
+        {
+            using var resp = await _http.GetAsync("/api/auth/sessions");
+            if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            {
+                HandleUnauthorized();
+                return new();
+            }
+            if (!resp.IsSuccessStatusCode) return new();
+            var data = await resp.Content.ReadFromJsonAsync<UserSessionsResponse>();
+            return data?.Sessions ?? new();
+        }
+        catch
+        {
+            return new();
         }
     }
 
@@ -281,34 +414,86 @@ public sealed class AppStateService
         }
     }
 
-    public async Task<bool> SaveLocationAsync(string label, string cityName, string? zipCode, double lat, double lon, bool isDefault)
+    public async Task<(bool Ok, string? Error)> SaveLocationAsync(string label, string cityName, string? zipCode, double lat, double lon, bool isDefault)
     {
-        if (CurrentUser is null) return false;
-        var resp = await _http.PostAsJsonAsync("/api/locations", new { label, cityName, zipCode, lat, lon, isDefault });
-        if (!resp.IsSuccessStatusCode) return false;
-        var data = await resp.Content.ReadFromJsonAsync<LocationsResponse>();
-        if (data?.Locations is not null) SavedLocations = data.Locations;
-        Notify();
-        return true;
+        if (CurrentUser is null) return (false, "Sign in to save locations.");
+        if (SavedLocations.Any(l => Math.Abs(l.Lat - lat) < 0.012 && Math.Abs(l.Lon - lon) < 0.012))
+        {
+            return (false, "This spot is already in your Saved Spots.");
+        }
+        try
+        {
+            using var resp = await _http.PostAsJsonAsync("/api/locations", new { label, cityName, zipCode, lat, lon, isDefault });
+            if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            {
+                HandleUnauthorized();
+                return (false, "Your session expired — please sign in again.");
+            }
+            LocationsResponse? data = null;
+            try { data = await resp.Content.ReadFromJsonAsync<LocationsResponse>(); } catch { }
+            if (!resp.IsSuccessStatusCode)
+            {
+                return (false, data?.Error ?? $"Could not save location (HTTP {(int)resp.StatusCode}).");
+            }
+            if (data?.Locations is not null) SavedLocations = data.Locations;
+            Notify();
+            return (true, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Network error: {ex.Message}");
+        }
     }
 
-    public async Task SetDefaultLocationAsync(string id)
+    public async Task<(bool Ok, string? Error)> SetDefaultLocationAsync(string id)
     {
-        if (CurrentUser is null) return;
-        var resp = await _http.PutAsync($"/api/locations/{id}/default", null);
-        if (!resp.IsSuccessStatusCode) return;
-        var data = await resp.Content.ReadFromJsonAsync<LocationsResponse>();
-        if (data?.Locations is not null) SavedLocations = data.Locations;
-        Notify();
+        if (CurrentUser is null) return (false, "Sign in to manage locations.");
+        try
+        {
+            using var resp = await _http.PutAsync($"/api/locations/{id}/default", null);
+            if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            {
+                HandleUnauthorized();
+                return (false, "Your session expired — please sign in again.");
+            }
+            if (!resp.IsSuccessStatusCode)
+            {
+                return (false, $"Could not set default spot (HTTP {(int)resp.StatusCode}).");
+            }
+            var data = await resp.Content.ReadFromJsonAsync<LocationsResponse>();
+            if (data?.Locations is not null) SavedLocations = data.Locations;
+            Notify();
+            return (true, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Network error: {ex.Message}");
+        }
     }
 
-    public async Task DeleteLocationAsync(string id)
+    public async Task<(bool Ok, string? Error)> DeleteLocationAsync(string id)
     {
-        if (CurrentUser is null) return;
-        var resp = await _http.DeleteAsync($"/api/locations/{id}");
-        if (!resp.IsSuccessStatusCode) return;
-        var data = await resp.Content.ReadFromJsonAsync<LocationsResponse>();
-        if (data?.Locations is not null) SavedLocations = data.Locations;
-        Notify();
+        if (CurrentUser is null) return (false, "Sign in to manage locations.");
+        try
+        {
+            using var resp = await _http.DeleteAsync($"/api/locations/{id}");
+            if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            {
+                HandleUnauthorized();
+                return (false, "Your session expired — please sign in again.");
+            }
+            if (!resp.IsSuccessStatusCode)
+            {
+                return (false, $"Could not delete spot (HTTP {(int)resp.StatusCode}).");
+            }
+            var data = await resp.Content.ReadFromJsonAsync<LocationsResponse>();
+            if (data?.Locations is not null) SavedLocations = data.Locations;
+            Notify();
+            return (true, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Network error: {ex.Message}");
+        }
     }
 }

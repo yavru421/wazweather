@@ -115,4 +115,13 @@ public sealed class AdminApiService
 
     public Task<(bool Ok, AdminPruneResult? Data, string? Error, int Status)> PruneAsync(int analyticsDays, int notificationDays, int auditDays, bool dryRun) =>
         SendJsonAsync<AdminPruneResult>(HttpMethod.Post, "/api/admin/prune", new { analyticsDays, notificationDays, auditDays, dryRun });
+
+    public Task<(bool Ok, AdminSpotterResponse? Data, string? Error, int Status)> GetSpottersAsync() =>
+        SendJsonAsync<AdminSpotterResponse>(HttpMethod.Get, "/api/admin/spotter");
+
+    public Task<(bool Ok, ApiActionResponse? Data, string? Error, int Status)> DeleteSpotterAsync(string id) =>
+        SendJsonAsync<ApiActionResponse>(HttpMethod.Delete, $"/api/admin/spotter/{Uri.EscapeDataString(id)}");
+
+    public Task<(bool Ok, AdminSpotterClearResponse? Data, string? Error, int Status)> ClearAllSpottersAsync() =>
+        SendJsonAsync<AdminSpotterClearResponse>(HttpMethod.Post, "/api/admin/spotter/clear");
 }

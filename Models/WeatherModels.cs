@@ -9,12 +9,16 @@ public sealed class WeatherBundleResponse
     public double Lat { get; set; }
     public double Lon { get; set; }
     public OpenMeteoPayload? Weather { get; set; }
+    public LiveStationObservation? LiveStation { get; set; }
+    public ModelEnsembleDaily? Ensemble { get; set; }
+    public ForecasterBriefing? Forecaster { get; set; }
     public AirQualityInfo? AirQuality { get; set; }
     public UsgsHydrology? Usgs { get; set; }
     public FddInfo? Fdd { get; set; }
     public List<NwsAlert> Alerts { get; set; } = new();
     public JsonElement? SbwGeoJson { get; set; }
     public JsonElement? LsrGeoJson { get; set; }
+    public JsonElement? SpcGeoJson { get; set; }
 }
 
 public sealed class OpenMeteoPayload
@@ -103,7 +107,60 @@ public sealed class UsgsHydrology
     public double? CurrentStageFt { get; set; }
     public int? Delta6hCfs { get; set; }
     public string? UpdatedAt { get; set; }
+    public int? ForecastCrestCfs { get; set; }
+    public double? ForecastCrestStageFt { get; set; }
+    public string? ForecastCrestTime { get; set; }
     public List<UsgsPoint> Series { get; set; } = new();
+}
+
+public sealed class LiveStationObservation
+{
+    public string StationId { get; set; } = "";
+    public string StationName { get; set; } = "";
+    public double DistanceMiles { get; set; }
+    public string? ObservedAt { get; set; }
+    public int AgeMinutes { get; set; }
+    public double? TempF { get; set; }
+    public double? DewPointF { get; set; }
+    public double? FeelsLikeF { get; set; }
+    public double? WindSpeedMph { get; set; }
+    public double? WindGustMph { get; set; }
+    public double? WindDirDeg { get; set; }
+    public double? VisibilityMiles { get; set; }
+    public double? PressureHpa { get; set; }
+    public string TextDescription { get; set; } = "";
+    public bool IsFreshAndLocal { get; set; }
+}
+
+public sealed class ModelEnsembleDaily
+{
+    public List<string> Time { get; set; } = new();
+    public List<double> GfsMax { get; set; } = new();
+    public List<double> EcmwfMax { get; set; } = new();
+    public List<double> GemMax { get; set; } = new();
+    public List<double> IconMax { get; set; } = new();
+    public List<double> GfsMin { get; set; } = new();
+    public List<double> EcmwfMin { get; set; } = new();
+    public List<double> GemMin { get; set; } = new();
+    public List<double> IconMin { get; set; } = new();
+    public List<double> GfsPrecip { get; set; } = new();
+    public List<double> EcmwfPrecip { get; set; } = new();
+    public List<double> GemPrecip { get; set; } = new();
+    public List<double> IconPrecip { get; set; } = new();
+    public List<double> GfsSnow { get; set; } = new();
+    public List<double> EcmwfSnow { get; set; } = new();
+    public List<double> GemSnow { get; set; } = new();
+    public List<double> IconSnow { get; set; } = new();
+}
+
+public sealed class ForecasterBriefing
+{
+    public string ProductId { get; set; } = "";
+    public string OfficeCode { get; set; } = "";
+    public string OfficeName { get; set; } = "";
+    public string IssuedAt { get; set; } = "";
+    public List<string> Bullets { get; set; } = new();
+    public string Source { get; set; } = "";
 }
 
 public sealed class UsgsPoint
@@ -137,8 +194,8 @@ public sealed class RainVectorResult
     public double SpeedMph { get; set; }
     public string Bearing { get; set; } = "";
     public double DistanceMiles { get; set; }
-    public string Headline { get; set; } = "Dry · Radar Clear Nearby";
-    public string Subtext { get; set; } = "IEM NEXRAD optical flow · Tap map to drop ETA pin";
+    public string Headline { get; set; } = "Clear nearby";
+    public string Subtext { get; set; } = "Checking live radar · Tap map to check any spot";
 }
 
 public sealed class UserProfile
@@ -182,6 +239,24 @@ public sealed class ApiActionResponse
     public int? RevokedPriorSessions { get; set; }
 }
 
+public sealed class UserSessionsResponse
+{
+    public List<UserSessionDto> Sessions { get; set; } = new();
+    public string? Error { get; set; }
+}
+
+public sealed class UserSessionDto
+{
+    public string Id { get; set; } = "";
+    public string UserAgent { get; set; } = "";
+    public string City { get; set; } = "";
+    public string Region { get; set; } = "";
+    public string CreatedAt { get; set; } = "";
+    public string LastSeenAt { get; set; } = "";
+    public string ExpiresAt { get; set; } = "";
+    public bool IsCurrent { get; set; }
+}
+
 public sealed class LocationsResponse
 {
     public string? Id { get; set; }
@@ -216,3 +291,83 @@ public sealed record LakeIntelVerdict(
     double PressureDelta3h,
     string IceStatus
 );
+
+public sealed record DisplayConditions(
+    bool HasData,
+    double TempF,
+    double FeelsLikeF,
+    double DewPointF,
+    double WindSpeedMph,
+    double WindGustMph,
+    double WindDirDeg,
+    string Icon,
+    string Label,
+    bool IsPhysicalSensor,
+    string? SensorBadge,
+    double? ModelCorrectionF
+);
+
+public sealed record ModelConsensusDay(
+    int ConfidencePct,
+    string ShortBadge,
+    string BadgeClass,
+    string Explanation,
+    double GfsMax,
+    double EuroMax,
+    double GemMax,
+    double IconMax,
+    double GfsPrecip,
+    double EuroPrecip,
+    double GemPrecip,
+    double IconPrecip,
+    double GfsSnow,
+    double EuroSnow,
+    double GemSnow,
+    double IconSnow
+);
+
+public sealed record ActivityWindowResult(
+    string Id,
+    string Icon,
+    string Title,
+    string WindowLabel,
+    string StatusBadge,
+    string BadgeClass,
+    string Summary
+);
+
+public sealed class CfLocationHint
+{
+    public string City { get; set; } = "";
+    public string Region { get; set; } = "";
+    public string Country { get; set; } = "US";
+    public double Lat { get; set; }
+    public double Lon { get; set; }
+    public bool IsFallback { get; set; }
+}
+
+public sealed class SpotterReportDto
+{
+    public string Id { get; set; } = "";
+    public string Category { get; set; } = "";
+    public string Label { get; set; } = "";
+    public string Emoji { get; set; } = "⚠️";
+    public double Lat { get; set; }
+    public double Lon { get; set; }
+    public double? HeadingDeg { get; set; }
+    public string? HeadingLabel { get; set; }
+    public string? Note { get; set; }
+    public int Confirmations { get; set; } = 1;
+    public int GoneVotes { get; set; }
+    public long CreatedAt { get; set; }
+    public long UpdatedAt { get; set; }
+    public long ExpiresAt { get; set; }
+}
+
+public sealed class SpotterSubmitResult
+{
+    public bool Ok { get; set; }
+    public bool Merged { get; set; }
+    public SpotterReportDto? Report { get; set; }
+    public string? Error { get; set; }
+}

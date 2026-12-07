@@ -2,51 +2,317 @@
 @implements IAsyncDisposable
 @inject AppStateService AppState
 @inject IJSRuntime JS
+@inject NavigationManager Nav
 
 <div class="waz-viewport">
-    <!-- Full-Bleed 60fps MapLibre GL JS Radar -->
+    <!-- Full-Bleed Interactive Weather Radar -->
     <div id="waz-radar-map"></div>
 
     <!-- Floating Top HUD -->
     <div class="top-hud">
-        <button class="glass-pill" @onclick="() => _showLocModal = true">
+        <button class="glass-pill" @onclick="OpenLocationsModal" title="Change or save locations">
             <span class="live-dot"></span>
-            <span>@AppState.ActiveLabel</span>
-            <span style="color:#94a3b8;font-weight:600;font-size:0.74rem;">▾</span>
+            <span class="loc-label">@AppState.ActiveLabel</span>
+            <span class="loc-caret">▾</span>
         </button>
 
         <div class="top-actions">
-            <button class="icon-pill" @onclick="AppState.ToggleUnitsAsync">°@AppState.TempUnits</button>
-            <button class="icon-pill" @onclick="() => _showWindyModal = true">Windy</button>
-            <button class="icon-pill accent" @onclick="ShareFieldCardAsync">Share Card</button>
+            <button class="icon-pill account-pill" @onclick="OpenAccountModal" title="@(AppState.CurrentUser is not null ? $"Account ({AppState.CurrentUser.DisplayName})" : "Sign in or create account")">
+                👤 @(AppState.CurrentUser is not null ? AppState.CurrentUser.DisplayName : "Sign In")
+            </button>
+            <button class="icon-pill accent" @onclick="ShareFieldCardAsync" title="Share weather snapshot">Share</button>
         </div>
     </div>
 
-    <!-- Rain-Wall Optical-Flow ETA Banner -->
-    <div class="eta-banner @(AppState.RainVector.RainImminent ? "imminent" : "")">
-        <div class="eta-title">
-            @(AppState.RainVector.RainImminent ? "⚡ " : "📡 ")@AppState.RainVector.Headline
+    <!-- Plain-English Rain & Storm ETA Status Pill (Only shown when rain is imminent, alert active, or pin dropped) -->
+    @if (AppState.RainVector.RainImminent || _droppedPinLat.HasValue || (AppState.Bundle?.Alerts is { Count: > 0 }))
+    {
+        <div class="eta-banner @(AppState.RainVector.RainImminent || (AppState.Bundle?.Alerts is { Count: > 0 }) ? "imminent" : "")">
+            <div class="eta-row">
+                <div class="eta-copy">
+                    <div class="eta-title">
+                        @if (AppState.RainVector.RainImminent)
+                        {
+                            @($"🌧️ {AppState.RainVector.Headline}")
+                        }
+                        else if (_droppedPinLat.HasValue)
+                        {
+                            @($"📍 {AppState.RainVector.Headline}")
+                        }
+                        else
+                        {
+                            @($"⚠️ {AppState.Bundle!.Alerts[0].Event}")
+                        }
+                    </div>
+                    <div class="eta-sub">
+                        @(AppState.RainVector.RainImminent || _droppedPinLat.HasValue
+                            ? AppState.RainVector.Subtext
+                            : AppState.Bundle!.Alerts[0].Headline)
+                    </div>
+                </div>
+                @if (_droppedPinLat.HasValue)
+                {
+                    <button class="eta-clear-btn" @onclick="ClearDroppedPinAsync" title="Clear pinned spot" aria-label="Clear pinned spot">✕</button>
+                }
+            </div>
         </div>
-        <div class="eta-sub">@AppState.RainVector.Subtext</div>
+    }
+
+    <!-- Clean Right-Edge Map Controls (Report, Layers, GPS, Zoom) -->
+    <div class="map-fab-stack">
+        <button class="fab-btn fab-report @(_showReportSheet || _spotterPickCategory is not null ? "active" : "")"
+                @onclick="ToggleReportSheet"
+                title="Report road hazard or speed trap"
+                aria-label="Report road hazard or speed trap">
+            <span class="fab-report-ico">⚠️</span>
+            <span>Report</span>
+            @if (_spotterCount > 0)
+            {
+                <span class="fab-count-badge">@_spotterCount</span>
+            }
+        </button>
+
+        <button class="fab-btn fab-labeled @(_showLayersMenu ? "active" : "")"
+                @onclick="ToggleLayersMenu"
+                title="Radar & Map Settings"
+                aria-label="Radar and Map Settings">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                <polyline points="2 12 12 17 22 12"></polyline>
+                <polyline points="2 17 12 22 22 17"></polyline>
+            </svg>
+            <span>Layers</span>
+        </button>
+
+        <button class="fab-btn" @onclick="UsePhoneGpsAsync" title="Center on my location" aria-label="Use my GPS location">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="3"></circle>
+                <path d="M12 2v3M12 19v3M2 12h3M19 12h3"></path>
+                <circle cx="12" cy="12" r="7"></circle>
+            </svg>
+        </button>
+
+        <div class="zoom-stack">
+            <button class="zoom-btn" @onclick="ZoomInAsync" title="Zoom in" aria-label="Zoom in">+</button>
+            <div class="zoom-sep"></div>
+            <button class="zoom-btn" @onclick="ZoomOutAsync" title="Zoom out" aria-label="Zoom out">−</button>
+        </div>
     </div>
 
-    <!-- Right-Edge Radar Layer & Overlay Controls -->
-    <div class="layer-rail">
-        <button class="rail-btn @(_layerMode == "radar" ? "active" : "")" @onclick='() => SetLayerAsync("radar")'>HD N0Q</button>
-        <button class="rail-btn @(_layerMode == "velocity" ? "active" : "")" @onclick='() => SetLayerAsync("velocity")'>Vel (@_nearestNexrad.Code)</button>
-        <button class="rail-btn @(_layerMode == "ir" ? "active" : "")" @onclick='() => SetLayerAsync("ir")'>GOES IR</button>
-        <div class="rail-sep"></div>
-        <button class="rail-btn @(_showSbw ? "warn-on" : "")" @onclick="ToggleSbwAsync">Polygons</button>
-        <button class="rail-btn @(_showLsr ? "sky-on" : "")" @onclick="ToggleLsrAsync">Reports</button>
-        <button class="rail-btn" @onclick="UsePhoneGpsAsync">📡 GPS</button>
-    </div>
+    <!-- Plain-English Map & Radar Settings Popover -->
+    @if (_showLayersMenu)
+    {
+        <div class="layers-backdrop" @onclick="() => _showLayersMenu = false"></div>
+        <div class="layers-popover" @onclick:stopPropagation="true">
+            <div class="layers-hdr">
+                <span>Map &amp; Radar</span>
+                <button class="layers-close" @onclick="() => _showLayersMenu = false" aria-label="Close settings">✕</button>
+            </div>
 
-    <!-- Radar 12-Frame Playback Bar -->
-    <div class="playback-bar @_sheetState">
-        <button class="play-btn" @onclick="TogglePlayAsync">@(_isPlaying ? "❚❚" : "▶")</button>
-        <input class="frame-slider" type="range" min="0" max="11" value="@_frameIdx" @oninput="OnScrubFrameAsync" />
-        <span class="frame-lbl">@(_frameMinsAgo == 0 ? "LIVE" : $"-{_frameMinsAgo}m")</span>
-        <button class="speed-btn" @onclick="ToggleSpeedAsync">@(_fastSpeed ? "2x" : "1x")</button>
+            <div class="layers-section">
+                <div class="layers-lbl">Weather Layer</div>
+                <div class="layers-grid-3">
+                    <button class="layer-chip @(_layerMode == "radar" ? "active" : "")" @onclick='() => SetLayerAsync("radar")'>
+                        <span class="chip-ico">🌧️</span>
+                        <span>Radar</span>
+                    </button>
+                    <button class="layer-chip @(_layerMode == "clouds" ? "active" : "")" @onclick='() => SetLayerAsync("clouds")'>
+                        <span class="chip-ico">☁️</span>
+                        <span>Clouds</span>
+                    </button>
+                    <button class="layer-chip" @onclick="OpenWindMap">
+                        <span class="chip-ico">💨</span>
+                        <span>Wind</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="layers-section">
+                <div class="layers-lbl">Map Style</div>
+                <div class="layers-grid-3">
+                    <button class="layer-chip @(_mapStyle == "road" ? "active" : "")" @onclick='() => SetMapStyleAsync("road")'>
+                        <span class="chip-ico">🗺️</span>
+                        <span>Road</span>
+                    </button>
+                    <button class="layer-chip @(_mapStyle == "satellite" ? "active" : "")" @onclick='() => SetMapStyleAsync("satellite")'>
+                        <span class="chip-ico">🛰️</span>
+                        <span>Satellite</span>
+                    </button>
+                    <button class="layer-chip @(_mapStyle == "dark" ? "active" : "")" @onclick='() => SetMapStyleAsync("dark")'>
+                        <span class="chip-ico">🌙</span>
+                        <span>Dark</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="layers-section">
+                <div class="layers-lbl">Show on Map</div>
+                <label class="toggle-row">
+                    <span class="toggle-text">
+                        <span class="dot-swatch warn"></span>
+                        <span>Weather Warnings</span>
+                    </span>
+                    <input type="checkbox" checked="@_showSbw" @onchange="OnToggleSbwChanged" />
+                </label>
+                <label class="toggle-row">
+                    <span class="toggle-text">
+                        <span class="dot-swatch report"></span>
+                        <span>Storm Reports</span>
+                    </span>
+                    <input type="checkbox" checked="@_showLsr" @onchange="OnToggleLsrChanged" />
+                </label>
+                <label class="toggle-row">
+                    <span class="toggle-text">
+                        <span class="dot-swatch spc"></span>
+                        <span>Severe Storm Risk</span>
+                    </span>
+                    <input type="checkbox" checked="@_showSpc" @onchange="OnToggleSpcChanged" />
+                </label>
+                <label class="toggle-row">
+                    <span class="toggle-text">
+                        <span class="dot-swatch spotter"></span>
+                        <span>Local Spotters (@_spotterCount)</span>
+                    </span>
+                    <input type="checkbox" checked="@_showSpotters" @onchange="OnToggleSpottersChanged" />
+                </label>
+            </div>
+
+            <div class="layers-section">
+                <div class="layers-lbl">Radar Intensity Key</div>
+                <div class="legend-strip">
+                    <span class="legend-end">Light</span>
+                    <div class="legend-bar rain" title="Light to Heavy Precipitation"></div>
+                    <span class="legend-end">Heavy</span>
+                </div>
+            </div>
+        </div>
+    }
+
+    <!-- v7.1 Eyes-Up 2-Tap Local Spotter Report Sheet -->
+    @if (_showReportSheet)
+    {
+        <div class="layers-backdrop" @onclick="() => _showReportSheet = false"></div>
+        <div class="report-popover" @onclick:stopPropagation="true">
+            <div class="layers-hdr">
+                <span>⚠️ Drop Live Spotter Pin</span>
+                <button class="layers-close" @onclick="() => _showReportSheet = false" aria-label="Close report menu">✕</button>
+            </div>
+            <div class="report-sub">
+                @(_pickModeArmed ? "Choose type, then tap the exact spot on the map." : "1 tap drops at your live GPS + travel direction · 5s Undo")
+            </div>
+            <div class="report-grid">
+                <button class="report-tile cat-police" @onclick='() => OnReportTileClickAsync("police")' disabled="@_reportBusy">
+                    <span class="rt-ico">🚔</span>
+                    <span class="rt-lbl">Speed Trap</span>
+                    <span class="rt-ttl">30m</span>
+                </button>
+                <button class="report-tile cat-ice" @onclick='() => OnReportTileClickAsync("ice")' disabled="@_reportBusy">
+                    <span class="rt-ico">🧊</span>
+                    <span class="rt-lbl">Black Ice / Slick</span>
+                    <span class="rt-ttl">2h</span>
+                </button>
+                <button class="report-tile cat-road" @onclick='() => OnReportTileClickAsync("road")' disabled="@_reportBusy">
+                    <span class="rt-ico">🚧</span>
+                    <span class="rt-lbl">Road Closed / Plow</span>
+                    <span class="rt-ttl">2h</span>
+                </button>
+                <button class="report-tile cat-hazard" @onclick='() => OnReportTileClickAsync("hazard")' disabled="@_reportBusy">
+                    <span class="rt-ico">🦌</span>
+                    <span class="rt-lbl">Hazard / Crash</span>
+                    <span class="rt-ttl">45m</span>
+                </button>
+                <button class="report-tile cat-tree" @onclick='() => OnReportTileClickAsync("tree")' disabled="@_reportBusy">
+                    <span class="rt-ico">🌳</span>
+                    <span class="rt-lbl">Tree Down</span>
+                    <span class="rt-ttl">4h</span>
+                </button>
+                <button class="report-tile cat-power" @onclick='() => OnReportTileClickAsync("power")' disabled="@_reportBusy">
+                    <span class="rt-ico">⚡</span>
+                    <span class="rt-lbl">Power Out</span>
+                    <span class="rt-ttl">6h</span>
+                </button>
+                <button class="report-tile cat-flood full-span" @onclick='() => OnReportTileClickAsync("flood")' disabled="@_reportBusy">
+                    <span class="rt-ico">🌊</span>
+                    <span class="rt-lbl">Flooding / Water Over Road</span>
+                    <span class="rt-ttl">4h</span>
+                </button>
+            </div>
+            <button class="report-pick-toggle @(_pickModeArmed ? "armed" : "")" @onclick="TogglePickModeArmed">
+                @(_pickModeArmed ? "📡 Use My Live GPS Instead" : "📍 Pick on map instead")
+            </button>
+        </div>
+    }
+
+    <!-- Map Pick-Mode Guidance Pill -->
+    @if (_spotterPickCategory is not null)
+    {
+        <div class="spotter-toast pick-mode">
+            <span>📍 Tap the map to place <strong>@SpotterCategoryTitle(_spotterPickCategory)</strong></span>
+            <button class="toast-undo-btn" @onclick="CancelSpotterPickModeAsync">Cancel</button>
+        </div>
+    }
+
+    <!-- 5-Second Undo / Status Banner -->
+    @if (!string.IsNullOrEmpty(_spotterToastMsg))
+    {
+        <div class="spotter-toast @(_spotterToastIsError ? "err" : "ok")">
+            <span class="spotter-toast-text">@_spotterToastMsg</span>
+            @if (!string.IsNullOrEmpty(_undoReportId) && _undoSecondsLeft > 0)
+            {
+                <button class="toast-undo-btn" @onclick="UndoLastSpotterReportAsync">Undo (@(_undoSecondsLeft)s)</button>
+            }
+            else
+            {
+                <button class="toast-close-btn" @onclick="DismissSpotterToast">✕</button>
+            }
+        </div>
+    }
+
+    <!-- Single-Row Compact Radar Playback Dock -->
+    <div class="radar-dock @_sheetState @(_isFutureFrame ? "future-active" : "")">
+        @if (_layerMode == "radar")
+        {
+            <div class="playback-row">
+                <button class="play-btn @(_isFutureFrame ? "future" : "")"
+                        @onclick="TogglePlayAsync"
+                        title="@(_isPlaying ? "Pause radar loop" : "Play radar loop")"
+                        aria-label="@(_isPlaying ? "Pause" : "Play")">
+                    @(_isPlaying ? "❚❚" : "▶")
+                </button>
+                <div class="slider-wrap">
+                    <input class="frame-slider @(_isFutureFrame ? "future" : "")"
+                           type="range"
+                           min="0"
+                           max="@Math.Max(1, _frameCount - 1)"
+                           value="@_frameIdx"
+                           @oninput="OnScrubFrameAsync"
+                           aria-label="Radar time scrubber (Past to +6h Future)" />
+                    @if (_frameCount > _liveFrameIdx + 1)
+                    {
+                        var livePct = (_liveFrameIdx * 100.0) / Math.Max(1, _frameCount - 1);
+                        <span class="live-tick" style="left:@($"{livePct:F1}%");" title="Current live radar"></span>
+                    }
+                </div>
+                <span class="frame-lbl @(_frameLabel == "LIVE" ? "is-live" : _isFutureFrame ? "is-future" : "")">
+                    @(_isFutureFrame ? _frameLabel : _frameLabel)
+                </span>
+                <button class="future-pill @(_futureMode || _isFutureFrame ? "on" : "")"
+                        @onclick="ToggleFutureModeAsync"
+                        title="Toggle 6-hour NOAA HRRR future forecast radar">
+                    @(_futureMode || _isFutureFrame ? "Live" : "+6h")
+                </button>
+            </div>
+        }
+        else
+        {
+            <div class="clouds-bar">
+                <div class="clouds-copy">
+                    <span class="clouds-title">☁️ Live Satellite Clouds</span>
+                    <span class="clouds-sub">Updates every 5 min</span>
+                </div>
+                <button class="clouds-back-btn" @onclick='() => SetLayerAsync("radar")'>Back to Radar</button>
+            </div>
+        }
     </div>
 
     <!-- Swipeable 3-State Bottom Sheet -->
@@ -56,77 +322,57 @@
              @ontouchstart="OnSheetTouchStart"
              @ontouchend="OnSheetTouchEnd">
             <div class="sheet-handle"></div>
-            <span class="sheet-chevron">@(_sheetState == "peek" ? "▴ Forecast" : "▾ Close")</span>
+            <span class="sheet-chevron">@(_sheetState == "peek" ? "▴ Forecast & Details" : "▾ Back to Map")</span>
         </div>
 
-        <!-- Always-Visible Peek Header (tap to open or collapse) -->
+        <!-- Always-Visible Clean Peek Header (Physical Ground-Truth Sensor Fused) -->
         <div class="peek-summary"
              @onclick="ToggleSheetPeek"
              @ontouchstart="OnSheetTouchStart"
              @ontouchend="OnSheetTouchEnd">
             @{
-                var cur = AppState.Bundle?.Weather?.Current;
-                var wmo = cur is not null ? FieldIntelCalculator.DescribeWmo(cur.WeatherCode) : (Icon: "🌤️", Label: "Loading…");
-                var usgs = AppState.Bundle?.Usgs;
-                var lakeIntel = FieldIntelCalculator.ComputeLakeIntel(AppState.Bundle);
+                var disp = FieldIntelCalculator.ResolveDisplayConditions(AppState.Bundle);
+                var peekDaily = AppState.Bundle?.Weather?.Daily;
+                var peekAqi = AppState.Bundle?.AirQuality?.UsAqi;
+                var alertCount = AppState.Bundle?.Alerts?.Count ?? 0;
             }
             <div class="temp-hero-wrap">
-                <div class="temp-hero">@(cur is not null ? FieldIntelCalculator.FormatTemp(cur.Temperature2m, AppState.TempUnits) : "--°")</div>
-                <div>
-                    <div class="cond-main">@wmo.Icon @wmo.Label · Feels @(cur is not null ? FieldIntelCalculator.FormatTemp(cur.ApparentTemperature, AppState.TempUnits) : "--°")</div>
+                <div class="temp-hero">@(disp.HasData ? FieldIntelCalculator.FormatTemp(disp.TempF, AppState.TempUnits) : "--°")</div>
+                <div class="cond-stack">
+                    <div class="cond-main">@disp.Icon @disp.Label · Feels @(disp.HasData ? FieldIntelCalculator.FormatTemp(disp.FeelsLikeF, AppState.TempUnits) : "--°")</div>
                     <div class="cond-sub">
-                        Dew @(cur is not null ? FieldIntelCalculator.FormatTemp(cur.DewPoint2m, AppState.TempUnits) : "--°") ·
-                        Wind @(cur is not null ? $"{FieldIntelCalculator.CompassDir(cur.WindDirection10m)} {Math.Round(cur.WindSpeed10m)} mph (G{Math.Round(cur.WindGusts10m)})" : "--")
+                        Wind @(disp.HasData ? $"{FieldIntelCalculator.CompassDir(disp.WindDirDeg)} {Math.Round(disp.WindSpeedMph)} mph" + (disp.WindGustMph > disp.WindSpeedMph + 2 ? $" (G{Math.Round(disp.WindGustMph)})" : "") : "--")
                     </div>
                 </div>
             </div>
             <div class="river-pill-box">
-                <div class="river-pill">🌊 @(usgs?.CurrentCfs is int c ? $"{c:N0} CFS" : "-- CFS")</div>
-                <div class="river-sub">@lakeIntel.RiverStatus</div>
-            </div>
-        </div>
-
-        <!-- Tab Strip -->
-        <div class="sheet-tabs">
-            <button class="tab-btn @(_activeTab == "now" ? "active" : "")" @onclick='() => SelectTab("now")'>Now &amp; 15m</button>
-            <button class="tab-btn @(_activeTab == "work" ? "active" : "")" @onclick='() => SelectTab("work")'>Work &amp; Roads</button>
-            <button class="tab-btn @(_activeTab == "lake" ? "active" : "")" @onclick='() => SelectTab("lake")'>Lake &amp; River</button>
-            <button class="tab-btn @(_activeTab == "alerts" ? "active" : "")" @onclick='() => SelectTab("alerts")'>7-Day &amp; Alerts</button>
-        </div>
-
-        <!-- Scrollable Sheet Body -->
-        <div class="sheet-body">
-            @if (_activeTab == "now")
-            {
-                var m15 = AppState.Bundle?.Weather?.Minutely15;
-                <div class="intel-card">
-                    <div class="intel-hdr">
-                        <span class="intel-title">15-Min HRRR Precip Nowcast</span>
-                        <span class="badge badge-sky">Next 2 Hours</span>
-                    </div>
-                    @if (m15 is not null && m15.Precipitation.Count > 0)
+                <div class="river-pill">
+                    @if (peekDaily is { TempMax.Count: > 0, TempMin.Count: > 0 })
                     {
-                        var take = Math.Min(8, m15.Precipitation.Count);
-                        double maxP = Math.Max(0.05, m15.Precipitation.Take(take).Max());
-                        <div class="bar-row">
-                            @for (int i = 0; i < take; i++)
-                            {
-                                var val = m15.Precipitation[i];
-                                int hPx = Math.Max(4, (int)Math.Round((val / maxP) * 48));
-                                string lbl = i == 0 ? "Now" : $"+{i * 15}m";
-                                <div class="bar-col">
-                                    <div class="bar-fill @(val >= 0.08 ? "heavy" : "")" style="height:@(hPx)px;"></div>
-                                    <span class="bar-lbl">@lbl</span>
-                                </div>
-                            }
-                        </div>
+                        @($"H {FieldIntelCalculator.FormatTemp(peekDaily.TempMax[0], AppState.TempUnits)} · L {FieldIntelCalculator.FormatTemp(peekDaily.TempMin[0], AppState.TempUnits)}")
                     }
                     else
                     {
-                        <div class="intel-desc">Loading 15-minute HRRR precipitation grid…</div>
+                        @("-- / --")
                     }
                 </div>
+                <div class="river-sub" style="@(alertCount > 0 ? "color:#fca5a5;" : "")">
+                    @(alertCount > 0 ? $"⚠️ {alertCount} Alert{(alertCount > 1 ? "s" : "")}" : $"AQI {(peekAqi.HasValue ? $"{Math.Round(peekAqi.Value)}" : "--")}")
+                </div>
+            </div>
+        </div>
 
+        <!-- Clean 2-Tab Strip -->
+        <div class="sheet-tabs sheet-tabs-2">
+            <button class="tab-btn @(_activeTab == "now" ? "active" : "")" @onclick='() => SelectTab("now")'>Forecast</button>
+            <button class="tab-btn @(_activeTab == "work" ? "active" : "")" @onclick='() => SelectTab("work")'>Planning &amp; Alerts</button>
+        </div>
+
+        <!-- Scrollable Sheet Body -->
+        <div class="sheet-body" @ref="_sheetBodyRef">
+            @if (_activeTab == "now")
+            {
+                <!-- 1. Active Weather Alerts (Only shown when active) -->
                 @if (AppState.Bundle?.Alerts is { Count: > 0 } alerts)
                 {
                     @foreach (var a in alerts)
@@ -140,20 +386,190 @@
                         </div>
                     }
                 }
-                else
+
+                <!-- 2. Classic 24-Hour Scrollable Hourly Strip -->
+                var hr = AppState.Bundle?.Weather?.Hourly;
+                var curTimeStr = AppState.Bundle?.Weather?.Current?.Time ?? "";
+                @if (hr is not null && hr.Time.Count > 0)
                 {
+                    int startHr = 0;
+                    if (curTimeStr.Length >= 13)
+                    {
+                        var prefix = curTimeStr[..13];
+                        int found = hr.Time.FindIndex(t => t.StartsWith(prefix, StringComparison.Ordinal));
+                        if (found >= 0) startHr = found;
+                    }
+                    int endHr = Math.Min(hr.Time.Count, startHr + 24);
                     <div class="intel-card">
-                        <div class="intel-hdr">
-                            <span class="intel-title">NWS Alerts · @AppState.ActiveLabel</span>
-                            <span class="badge badge-green">All Clear</span>
+                        <div class="intel-hdr" style="margin-bottom:8px;">
+                            <span class="intel-title">Next 24 Hours</span>
+                            @if (disp.IsPhysicalSensor && !string.IsNullOrEmpty(disp.SensorBadge))
+                            {
+                                <span class="badge badge-sky">📡 @disp.SensorBadge</span>
+                            }
+                            else
+                            {
+                                <span class="badge badge-sky">Dew @(disp.HasData ? FieldIntelCalculator.FormatTemp(disp.DewPointF, AppState.TempUnits) : "--°")</span>
+                            }
                         </div>
-                        <div class="intel-desc">No active NWS advisories or warnings for your active coordinates.</div>
+                        <div class="hourly-strip">
+                            @for (int h = startHr; h < endHr; h++)
+                            {
+                                bool parsedHr = DateTime.TryParse(hr.Time[h], out var hdt);
+                                bool isNightHr = parsedHr && (hdt.Month is >= 4 and <= 9 ? (hdt.Hour < 6 || hdt.Hour >= 20) : (hdt.Hour < 7 || hdt.Hour >= 17));
+                                var hw = FieldIntelCalculator.DescribeWmo(h < hr.WeatherCode.Count ? hr.WeatherCode[h] : 0, isNightHr);
+                                var hLabel = h == startHr ? "Now" : (parsedHr ? hdt.ToString("htt").ToLowerInvariant() : "");
+                                var hProb = h < hr.PrecipitationProbability.Count ? Math.Round(hr.PrecipitationProbability[h]) : 0;
+                                <div class="hourly-cell @(h == startHr ? "now" : "")">
+                                    <span class="hr-time">@hLabel</span>
+                                    <span class="hr-ico">@hw.Icon</span>
+                                    <span class="hr-temp">@FieldIntelCalculator.FormatTemp(hr.Temperature2m[h], AppState.TempUnits)</span>
+                                    <span class="hr-pop">@(hProb >= 15 ? $"{hProb}%" : "")</span>
+                                </div>
+                            }
+                        </div>
                     </div>
                 }
+
+                <!-- 3. Local NWS Meteorologist's Take (Edge-AI Distilled AFD) -->
+                @if (AppState.Bundle?.Forecaster is { Bullets.Count: > 0 } fcst)
+                {
+                    <div class="intel-card forecaster-card">
+                        <div class="intel-hdr">
+                            <span class="intel-title">🧑‍🔬 @fcst.OfficeName · Forecaster's Take</span>
+                            <span class="badge badge-sky">@FormatIssuedTime(fcst.IssuedAt)</span>
+                        </div>
+                        <ul class="forecaster-list">
+                            @foreach (var b in fcst.Bullets)
+                            {
+                                <li>@b</li>
+                            }
+                        </ul>
+                    </div>
+                }
+
+                <!-- 4. 2-Hour Rain & Snow 15-Min Forecast -->
+                var m15 = AppState.Bundle?.Weather?.Minutely15;
+                @if (m15 is not null && m15.Precipitation.Count > 0)
+                {
+                    var take = Math.Min(8, m15.Precipitation.Count);
+                    double maxP = Math.Max(0.05, m15.Precipitation.Take(take).Max());
+                    <div class="intel-card">
+                        <div class="intel-hdr">
+                            <span class="intel-title">Rain &amp; Snow · Next 2 Hours</span>
+                            <span class="badge badge-sky">15-Min</span>
+                        </div>
+                        <div class="bar-row">
+                            @for (int i = 0; i < take; i++)
+                            {
+                                var val = m15.Precipitation[i];
+                                int hPx = Math.Max(4, (int)Math.Round((val / maxP) * 44));
+                                string lbl = i == 0 ? "Now" : $"+{i * 15}m";
+                                <div class="bar-col">
+                                    <div class="bar-fill @(val >= 0.08 ? "heavy" : "")" style="height:@(hPx)px;"></div>
+                                    <span class="bar-lbl">@lbl</span>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
+
+                <!-- 5. 7-Day Forecast & 4-Model Truth Check -->
+                var daily = AppState.Bundle?.Weather?.Daily;
+                var consensus = FieldIntelCalculator.ComputeModelConsensus(AppState.Bundle, AppState.TempUnits);
+                var aqi = AppState.Bundle?.AirQuality?.UsAqi;
+
+                <div class="intel-card">
+                    <div class="intel-hdr" style="margin-bottom:4px;">
+                        <span class="intel-title">7-Day Forecast &amp; 4-Model Truth</span>
+                        <span class="badge badge-green">AQI @(aqi.HasValue ? $"{Math.Round(aqi.Value)}" : "--")</span>
+                    </div>
+                    <div class="model-hint">Tap any day to compare US, Euro, Canadian &amp; German models</div>
+                    @if (daily is not null)
+                    {
+                        @for (int i = 0; i < daily.Time.Count; i++)
+                        {
+                            int dayIdx = i;
+                            var dw = FieldIntelCalculator.DescribeWmo(daily.WeatherCode[i]);
+                            var dayName = i == 0 ? "Today" : DateTime.TryParse(daily.Time[i], out var dt) ? dt.ToString("ddd") : daily.Time[i];
+                            var mc = i < consensus.Count ? consensus[i] : null;
+                            bool isExpanded = _expandedDayIdx == dayIdx;
+
+                            <div class="day-block @(isExpanded ? "expanded" : "")" @onclick="() => ToggleDayExpand(dayIdx)">
+                                <div class="day-row">
+                                    <span class="day-name">@dayName</span>
+                                    <span class="day-cond">@dw.Icon @dw.Label</span>
+                                    @if (mc is not null)
+                                    {
+                                        <span class="badge @mc.BadgeClass">@mc.ShortBadge</span>
+                                    }
+                                    else
+                                    {
+                                        <span style="color:#38bdf8;font-weight:700;">@Math.Round(daily.PrecipProbMax[i])%</span>
+                                    }
+                                    <span class="day-temps">@FieldIntelCalculator.FormatTemp(daily.TempMax[i], AppState.TempUnits) / @FieldIntelCalculator.FormatTemp(daily.TempMin[i], AppState.TempUnits)</span>
+                                </div>
+                                @if (isExpanded && mc is not null)
+                                {
+                                    <div class="model-drawer">
+                                        <div class="model-explain">@mc.Explanation</div>
+                                        <div class="model-grid-4">
+                                            <div class="model-cell">
+                                                <span class="m-name">🇺🇸 US GFS</span>
+                                                <strong>@FieldIntelCalculator.FormatTemp(mc.GfsMax, AppState.TempUnits)</strong>
+                                                <span>@FormatModelPrecip(mc.GfsPrecip, mc.GfsSnow)</span>
+                                            </div>
+                                            <div class="model-cell">
+                                                <span class="m-name">🇪🇺 Euro</span>
+                                                <strong>@FieldIntelCalculator.FormatTemp(mc.EuroMax, AppState.TempUnits)</strong>
+                                                <span>@FormatModelPrecip(mc.EuroPrecip, mc.EuroSnow)</span>
+                                            </div>
+                                            <div class="model-cell">
+                                                <span class="m-name">🇨🇦 Canadian</span>
+                                                <strong>@FieldIntelCalculator.FormatTemp(mc.GemMax, AppState.TempUnits)</strong>
+                                                <span>@FormatModelPrecip(mc.GemPrecip, mc.GemSnow)</span>
+                                            </div>
+                                            <div class="model-cell">
+                                                <span class="m-name">🇩🇪 German</span>
+                                                <strong>@FieldIntelCalculator.FormatTemp(mc.IconMax, AppState.TempUnits)</strong>
+                                                <span>@FormatModelPrecip(mc.IconPrecip, mc.IconSnow)</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    }
+                </div>
             }
-            else if (_activeTab == "work")
+            else
             {
-                @foreach (var v in FieldIntelCalculator.ComputeTradeWindows(AppState.Bundle))
+                <!-- TAB 2: Planning, Trade Windows, Spotter & Push Alerts -->
+                var bestWindows = FieldIntelCalculator.ComputeActivityWindows(AppState.Bundle, AppState.TempUnits);
+                @if (bestWindows.Count > 0)
+                {
+                    <div class="intel-card">
+                        <div class="intel-hdr" style="margin-bottom:8px;">
+                            <span class="intel-title">⏱️ Best Windows · Next 48 Hours</span>
+                            <span class="badge badge-green">Auto-Scanned</span>
+                        </div>
+                        <div class="window-list">
+                            @foreach (var w in bestWindows)
+                            {
+                                <div class="window-item">
+                                    <div class="window-top">
+                                        <span class="window-name">@w.Icon @w.Title</span>
+                                        <span class="window-time">@w.WindowLabel</span>
+                                        <span class="badge @w.BadgeClass">@w.StatusBadge</span>
+                                    </div>
+                                    <div class="window-note">@w.Summary</div>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
+
+                @foreach (var v in FieldIntelCalculator.ComputeTradeWindows(AppState.Bundle, AppState.TempUnits))
                 {
                     <div class="intel-card">
                         <div class="intel-hdr">
@@ -163,70 +579,16 @@
                         <div class="intel-desc">@v.Summary</div>
                     </div>
                 }
-            }
-            else if (_activeTab == "lake")
-            {
-                var usgsData = AppState.Bundle?.Usgs;
-                var intel = FieldIntelCalculator.ComputeLakeIntel(AppState.Bundle);
-                var fdd = AppState.Bundle?.Fdd;
-
-                <div class="intel-card" style="border-color:rgba(56,189,248,0.4);">
-                    <div class="intel-hdr">
-                        <span class="intel-title">🌊 USGS 05400760 · Wisconsin Rapids</span>
-                        <span class="badge @intel.RiverBadgeClass">@intel.RiverStatus</span>
-                    </div>
-                    <div style="display:flex;align-items:baseline;gap:12px;margin-top:8px;">
-                        <span style="font-size:1.75rem;font-weight:900;color:#fff;">@(usgsData?.CurrentCfs is int cfs ? $"{cfs:N0} CFS" : "-- CFS")</span>
-                        <span style="font-size:0.84rem;color:#94a3b8;font-weight:700;">Stage: @(usgsData?.CurrentStageFt is double st ? $"{st:0.00} ft" : "--")</span>
-                        @if (usgsData?.Delta6hCfs is int d6)
-                        {
-                            <span style="font-size:0.74rem;font-weight:800;color:@(d6 >= 0 ? "#38bdf8" : "#34d399");">@(d6 >= 0 ? $"+{d6}" : $"{d6}") / 6h</span>
-                        }
-                    </div>
-                    @if (usgsData?.Series is { Count: > 2 } pts)
-                    {
-                        <svg viewBox="0 0 300 54" style="width:100%;height:54px;margin-top:8px;">
-                            <polyline fill="none" stroke="#38bdf8" stroke-width="2.2" points="@BuildSparklinePoints(pts)" />
-                        </svg>
-                    }
-                </div>
-
-                <div class="grid-2">
-                    <div class="intel-card">
-                        <div class="intel-title">Lake Wazeecha Chop</div>
-                        <div style="font-size:1.2rem;font-weight:900;color:#fbbf24;margin-top:4px;">@intel.ChopFeet ft</div>
-                        <div class="intel-desc">@intel.ChopNote</div>
-                    </div>
-                    <div class="intel-card">
-                        <div class="intel-title">Fishing Bite Score</div>
-                        <div style="font-size:1.2rem;font-weight:900;color:#39FF14;margin-top:4px;">@intel.BiteScore / 10</div>
-                        <div class="intel-desc">@intel.BiteNote</div>
-                    </div>
-                </div>
 
                 <div class="intel-card">
                     <div class="intel-hdr">
-                        <span class="intel-title">🧊 Winter Ice-Making Tracker</span>
-                        <span class="badge badge-sky">@($"{fdd?.CumulativeFdd ?? 0:0}") FDD</span>
-                    </div>
-                    <div class="intel-desc">@intel.IceStatus</div>
-                </div>
-            }
-            else if (_activeTab == "alerts")
-            {
-                <div class="intel-card">
-                    <div class="intel-hdr">
-                        <span class="intel-title">🔔 Zero-Spam Push Alerts</span>
-                        <span class="badge @(_pushSubscribed ? "badge-green" : "badge-sky")">@(_pushSubscribed ? "Armed" : "Off")</span>
+                        <span class="intel-title">🔔 Weather Push Alerts</span>
+                        <span class="badge @(_pushSubscribed ? "badge-green" : "badge-sky")">@(_pushSubscribed ? "On" : "Off")</span>
                     </div>
                     <div style="display:flex;flex-direction:column;gap:8px;margin:10px 0;">
                         <label style="display:flex;justify-content:space-between;font-size:0.78rem;color:#cbd5e1;">
-                            <span>Severe NWS, Rain &amp; High Wind</span>
+                            <span>Severe Storms, Rain &amp; High Wind</span>
                             <input type="checkbox" @bind="_prefWeather" style="accent-color:#39FF14;" />
-                        </label>
-                        <label style="display:flex;justify-content:space-between;font-size:0.78rem;color:#cbd5e1;">
-                            <span>Wisconsin River High Flow (&gt;10k CFS)</span>
-                            <input type="checkbox" @bind="_prefRiver" style="accent-color:#39FF14;" />
                         </label>
                         <label style="display:flex;justify-content:space-between;font-size:0.78rem;color:#cbd5e1;">
                             <span>Air Quality Alerts</span>
@@ -234,34 +596,11 @@
                         </label>
                     </div>
                     <button class="btn-primary" @onclick="TogglePushAsync" disabled="@(!_pushSupported)">
-                        @(!_pushSupported ? "Install PWA to Enable Push" : _pushSubscribed ? "Disable Alerts" : "Enable Edge Push Alerts")
+                        @(!_pushSupported ? "Install App to Enable Alerts" : _pushSubscribed ? "Turn Off Alerts" : "Enable Weather Alerts")
                     </button>
                     @if (!string.IsNullOrEmpty(_pushMsg))
                     {
                         <div class="intel-desc" style="text-align:center;color:#94a3b8;">@_pushMsg</div>
-                    }
-                </div>
-
-                var daily = AppState.Bundle?.Weather?.Daily;
-                var aqi = AppState.Bundle?.AirQuality?.UsAqi;
-                <div class="intel-card">
-                    <div class="intel-hdr" style="margin-bottom:6px;">
-                        <span class="intel-title">7-Day Outlook</span>
-                        <span class="badge badge-green">AQI @(aqi.HasValue ? $"{Math.Round(aqi.Value)}" : "--")</span>
-                    </div>
-                    @if (daily is not null)
-                    {
-                        @for (int i = 0; i < daily.Time.Count; i++)
-                        {
-                            var dw = FieldIntelCalculator.DescribeWmo(daily.WeatherCode[i]);
-                            var dayName = i == 0 ? "Today" : DateTime.TryParse(daily.Time[i], out var dt) ? dt.ToString("ddd") : daily.Time[i];
-                            <div class="day-row">
-                                <span style="font-weight:800;width:48px;">@dayName</span>
-                                <span>@dw.Icon @dw.Label</span>
-                                <span style="color:#38bdf8;font-weight:700;">@Math.Round(daily.PrecipProbMax[i])%</span>
-                                <span style="font-weight:800;">@FieldIntelCalculator.FormatTemp(daily.TempMax[i], AppState.TempUnits) / @FieldIntelCalculator.FormatTemp(daily.TempMin[i], AppState.TempUnits)</span>
-                            </div>
-                        }
                     }
                 </div>
             }
@@ -271,19 +610,20 @@
     <!-- Location & Account Modal -->
     <LocationAccountModal
         IsOpen="_showLocModal"
+        FocusAccount="_focusAccount"
         OnClose="() => _showLocModal = false"
         OnUseGps="UsePhoneGpsAsync"
         OnLocationPicked="OnLocationPickedAsync"
         DroppedPinLat="_droppedPinLat"
         DroppedPinLon="_droppedPinLon" />
 
-    <!-- Optional On-Demand Windy Modal -->
+    <!-- Interactive Live Wind Map Modal -->
     @if (_showWindyModal)
     {
         <div class="modal-backdrop" @onclick="() => _showWindyModal = false">
             <div class="modal-card" style="max-width:680px;height:78dvh;" @onclick:stopPropagation="true">
                 <div class="modal-hdr">
-                    <h2>🌬️ Windy Wind &amp; CAPE Layer</h2>
+                    <h2>💨 Live Wind Map</h2>
                     <button class="close-x" @onclick="() => _showWindyModal = false">✕</button>
                 </div>
                 <iframe
@@ -305,18 +645,54 @@
     private string _sheetState = "peek"; // peek | half | full
     private double _touchStartY;
     private string _activeTab = "now";
-    private string _layerMode = "radar";
+    private string _layerMode = "radar"; // radar | clouds
+    private string _mapStyle = "road";   // road | satellite | dark
+    private bool _showLayersMenu = false;
     private bool _showSbw = true;
     private bool _showLsr = true;
+    private bool _showSpc = false;
+    private bool _showSpotters = true;
+    private int _spotterCount = 0;
+    private bool _showReportSheet = false;
+    private bool _pickModeArmed = false;
+    private bool _reportBusy = false;
+    private string? _spotterPickCategory;
+    private string? _spotterToastMsg;
+    private bool _spotterToastIsError;
+    private string? _undoReportId;
+    private bool _undoReportMerged;
+    private int _undoSecondsLeft;
+    private CancellationTokenSource? _undoCts;
     private bool _isPlaying = true;
     private bool _fastSpeed = false;
-    private int _frameIdx = 11;
-    private int _frameMinsAgo = 0;
+    private bool _futureMode = false;
+    private bool _isFutureFrame = false;
+    private int _frameIdx = 8;
+    private int _liveFrameIdx = 8;
+    private int _frameCount = 15;
+    private string _frameLabel = "LIVE";
+    private int? _expandedDayIdx = 0;
 
     private bool _showLocModal;
+    private bool _focusAccount;
     private bool _showWindyModal;
     private double? _droppedPinLat;
     private double? _droppedPinLon;
+    private double _lastMapLat;
+    private double _lastMapLon;
+    private ElementReference _sheetBodyRef;
+
+    private void OpenLocationsModal()
+    {
+        _focusAccount = false;
+        _showLocModal = true;
+    }
+
+    private void OpenAccountModal()
+    {
+        _focusAccount = true;
+        _showLocModal = true;
+    }
 
     private (string Code, string Name) _nearestNexrad = ("GRB", "Green Bay");
 
@@ -342,9 +718,9 @@
         _pushMod = await JS.InvokeAsync<IJSObjectReference>("import", "./js/push.module.js");
         _cardMod = await JS.InvokeAsync<IJSObjectReference>("import", "./js/fieldcard.module.js");
 
-        // Start rendering & animating the radar map immediately without waiting on network bundle
         _nearestNexrad = FieldIntelCalculator.GetNearestNexrad(AppState.ActiveLat, AppState.ActiveLon);
-        await _radarMod.InvokeVoidAsync("initMap", "waz-radar-map", AppState.ActiveLat, AppState.ActiveLon, _nearestNexrad.Code, _dotNetRef);
+        var activeStyle = await _radarMod.InvokeAsync<string>("initMap", "waz-radar-map", AppState.ActiveLat, AppState.ActiveLon, _nearestNexrad.Code, _dotNetRef);
+        if (!string.IsNullOrEmpty(activeStyle)) _mapStyle = activeStyle;
 
         var prevLat = AppState.ActiveLat;
         var prevLon = AppState.ActiveLon;
@@ -353,8 +729,10 @@
 
         if (Math.Abs(AppState.ActiveLat - prevLat) > 0.001 || Math.Abs(AppState.ActiveLon - prevLon) > 0.001)
         {
-            await _radarMod.InvokeVoidAsync("flyToLocation", AppState.ActiveLat, AppState.ActiveLon, _nearestNexrad.Code);
+            await _radarMod.InvokeVoidAsync("flyToLocation", AppState.ActiveLat, AppState.ActiveLon);
         }
+        _lastMapLat = AppState.ActiveLat;
+        _lastMapLon = AppState.ActiveLon;
         await SyncRadarOverlaysAsync();
 
         if (AppState.GpsAutoMode)
@@ -363,6 +741,7 @@
         }
 
         await RefreshPushStatusAsync();
+        await CheckQuickLinkReportAsync();
         StateHasChanged();
     }
 
@@ -371,6 +750,12 @@
         _nearestNexrad = FieldIntelCalculator.GetNearestNexrad(AppState.ActiveLat, AppState.ActiveLon);
         _ = InvokeAsync(async () =>
         {
+            if (_radarMod is not null && (Math.Abs(AppState.ActiveLat - _lastMapLat) > 0.001 || Math.Abs(AppState.ActiveLon - _lastMapLon) > 0.001))
+            {
+                _lastMapLat = AppState.ActiveLat;
+                _lastMapLon = AppState.ActiveLon;
+                try { await _radarMod.InvokeVoidAsync("flyToLocation", AppState.ActiveLat, AppState.ActiveLon); } catch { }
+            }
             await SyncRadarOverlaysAsync();
             StateHasChanged();
         });
@@ -381,16 +766,24 @@
         if (_radarMod is null || AppState.Bundle is null) return;
         try
         {
-            await _radarMod.InvokeVoidAsync("updateOverlays", AppState.Bundle.SbwGeoJson, AppState.Bundle.LsrGeoJson);
+            await _radarMod.InvokeVoidAsync(
+                "updateOverlays",
+                AppState.Bundle.SbwGeoJson,
+                AppState.Bundle.LsrGeoJson,
+                AppState.Bundle.SpcGeoJson);
         }
         catch { }
     }
 
     [JSInvokable]
-    public void OnRadarFrameTick(int idx, int minsAgo)
+    public void OnRadarFrameChanged(int idx, int total, int liveIdx, string label, bool isFuture, bool futureLoop)
     {
         _frameIdx = idx;
-        _frameMinsAgo = minsAgo;
+        _frameCount = Math.Max(1, total);
+        _liveFrameIdx = Math.Max(0, liveIdx);
+        _frameLabel = string.IsNullOrWhiteSpace(label) ? "LIVE" : label;
+        _isFutureFrame = isFuture;
+        _futureMode = futureLoop;
         StateHasChanged();
     }
 
@@ -411,6 +804,12 @@
     [JSInvokable]
     public void OnMapPinDropped(double lat, double lon)
     {
+        if (_showLayersMenu)
+        {
+            _showLayersMenu = false;
+            StateHasChanged();
+            return;
+        }
         if (_sheetState != "peek")
         {
             _sheetState = "peek";
@@ -422,22 +821,290 @@
         StateHasChanged();
     }
 
+    private async Task ClearDroppedPinAsync()
+    {
+        _droppedPinLat = null;
+        _droppedPinLon = null;
+        if (_radarMod is not null) await _radarMod.InvokeVoidAsync("clearPin");
+    }
+
+    [JSInvokable]
+    public void OnSpotterCountChanged(int count)
+    {
+        _spotterCount = Math.Max(0, count);
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public async Task OnSpotterMapPicked(string category, double lat, double lon)
+    {
+        _spotterPickCategory = null;
+        _pickModeArmed = false;
+        await SubmitSpotterAtCoordsAsync(category, lat, lon, null, null);
+    }
+
+    private void ToggleReportSheet()
+    {
+        _showLayersMenu = false;
+        _showReportSheet = !_showReportSheet;
+        if (!_showReportSheet) _pickModeArmed = false;
+    }
+
+    private void TogglePickModeArmed()
+    {
+        _pickModeArmed = !_pickModeArmed;
+    }
+
+    private async Task OnToggleSpottersChanged(ChangeEventArgs e)
+    {
+        _showSpotters = e.Value is bool b && b;
+        if (_radarMod is not null) await _radarMod.InvokeVoidAsync("setSpotterVisible", _showSpotters);
+    }
+
+    private async Task CheckQuickLinkReportAsync()
+    {
+        try
+        {
+            var uri = new Uri(Nav.Uri);
+            if (string.IsNullOrWhiteSpace(uri.Query)) return;
+            string? cat = null;
+            foreach (var part in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var kv = part.Split('=', 2);
+                if (kv.Length == 2 && kv[0].Equals("report", StringComparison.OrdinalIgnoreCase))
+                {
+                    cat = Uri.UnescapeDataString(kv[1]).Trim().ToLowerInvariant();
+                    break;
+                }
+            }
+            if (cat is "police" or "ice" or "road" or "hazard" or "tree" or "power" or "flood")
+            {
+                if (_radarMod is not null) await _radarMod.InvokeVoidAsync("cleanReportQueryParam");
+                await DropSpotterWithGpsAsync(cat);
+            }
+        }
+        catch { }
+    }
+
+    private async Task OnReportTileClickAsync(string category)
+    {
+        _showReportSheet = false;
+        if (_pickModeArmed)
+        {
+            _pickModeArmed = false;
+            _spotterPickCategory = category;
+            if (_radarMod is not null) await _radarMod.InvokeVoidAsync("setSpotterPickMode", category);
+            StateHasChanged();
+            return;
+        }
+        await DropSpotterWithGpsAsync(category);
+    }
+
+    private async Task CancelSpotterPickModeAsync()
+    {
+        _spotterPickCategory = null;
+        if (_radarMod is not null) await _radarMod.InvokeVoidAsync("setSpotterPickMode", (string?)null);
+    }
+
+    private async Task DropSpotterWithGpsAsync(string category)
+    {
+        if (_reportBusy || _geoMod is null) return;
+        _reportBusy = true;
+        ShowSpotterToast($"Locating GPS for {SpotterCategoryTitle(category)}…", false, null, false);
+        StateHasChanged();
+
+        var geo = await _geoMod.InvokeAsync<GeoResult>("getCurrentPosition");
+        if (!geo.Ok)
+        {
+            _reportBusy = false;
+            // Seamless fallback: arm map-pick mode so user isn't stuck if GPS is denied
+            _spotterPickCategory = category;
+            if (_radarMod is not null) await _radarMod.InvokeVoidAsync("setSpotterPickMode", category);
+            ShowSpotterToast($"{geo.Error ?? "GPS unavailable"} — tap the map instead.", true, null, false);
+            StateHasChanged();
+            return;
+        }
+
+        await SubmitSpotterAtCoordsAsync(category, geo.Lat, geo.Lon, geo.Heading, geo.HeadingLabel);
+    }
+
+    private async Task SubmitSpotterAtCoordsAsync(string category, double lat, double lon, double? headingDeg, string? headingLabel)
+    {
+        if (_radarMod is null) return;
+        _reportBusy = true;
+        StateHasChanged();
+        try
+        {
+            var res = await _radarMod.InvokeAsync<SpotterSubmitResult>("submitSpotterReport", category, lat, lon, headingDeg);
+            if (res is { Ok: true, Report: not null })
+            {
+                var r = res.Report;
+                var dir = !string.IsNullOrEmpty(r.HeadingLabel) ? $" · {r.HeadingLabel}" : (!string.IsNullOrEmpty(headingLabel) ? $" · {headingLabel}" : "");
+                var msg = res.Merged
+                    ? $"{r.Emoji} Confirmed {r.Label} (×{r.Confirmations}){dir}"
+                    : $"{r.Emoji} {r.Label} dropped{dir}";
+                ShowSpotterToast(msg, false, r.Id, res.Merged);
+            }
+            else
+            {
+                ShowSpotterToast(res?.Error ?? "Could not drop report.", true, null, false);
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowSpotterToast($"Spotter error: {ex.Message}", true, null, false);
+        }
+        finally
+        {
+            _reportBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private void ShowSpotterToast(string message, bool isError, string? undoId, bool merged)
+    {
+        _undoCts?.Cancel();
+        _undoCts?.Dispose();
+        _undoCts = new CancellationTokenSource();
+        var token = _undoCts.Token;
+
+        _spotterToastMsg = message;
+        _spotterToastIsError = isError;
+        _undoReportId = undoId;
+        _undoReportMerged = merged;
+        _undoSecondsLeft = string.IsNullOrEmpty(undoId) ? 0 : 5;
+
+        _ = RunSpotterToastTimerAsync(token, hasUndo: !string.IsNullOrEmpty(undoId));
+    }
+
+    private async Task RunSpotterToastTimerAsync(CancellationToken token, bool hasUndo)
+    {
+        try
+        {
+            if (hasUndo)
+            {
+                for (int s = 5; s > 0; s--)
+                {
+                    _undoSecondsLeft = s;
+                    await InvokeAsync(StateHasChanged);
+                    await Task.Delay(1000, token);
+                }
+            }
+            else
+            {
+                await Task.Delay(4000, token);
+            }
+            _spotterToastMsg = null;
+            _undoReportId = null;
+            _undoSecondsLeft = 0;
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (TaskCanceledException) { }
+    }
+
+    private async Task UndoLastSpotterReportAsync()
+    {
+        var id = _undoReportId;
+        var merged = _undoReportMerged;
+        _undoCts?.Cancel();
+        _undoReportId = null;
+        _undoSecondsLeft = 0;
+        if (!string.IsNullOrEmpty(id) && _radarMod is not null)
+        {
+            var ok = await _radarMod.InvokeAsync<bool>("undoSpotterReport", id, merged);
+            ShowSpotterToast(ok ? "Report undone." : "Could not undo report.", !ok, null, false);
+        }
+        else
+        {
+            _spotterToastMsg = null;
+        }
+        StateHasChanged();
+    }
+
+    private void DismissSpotterToast()
+    {
+        _undoCts?.Cancel();
+        _spotterToastMsg = null;
+        _undoReportId = null;
+        _undoSecondsLeft = 0;
+    }
+
+    private static string SpotterCategoryTitle(string cat) => cat switch
+    {
+        "police" => "🚔 Speed Trap",
+        "ice" => "🧊 Black Ice / Slick",
+        "road" => "🚧 Road Closed / Plow",
+        "hazard" => "🦌 Hazard / Crash",
+        "tree" => "🌳 Tree Down",
+        "power" => "⚡ Power Out",
+        "flood" => "🌊 Flooding",
+        _ => "⚠️ Report"
+    };
+
+    private void ToggleLayersMenu()
+    {
+        _showReportSheet = false;
+        _showLayersMenu = !_showLayersMenu;
+    }
+
+    private void ToggleDayExpand(int idx)
+    {
+        _expandedDayIdx = _expandedDayIdx == idx ? null : idx;
+    }
+
+    private async Task ToggleFutureModeAsync()
+    {
+        bool next = !(_futureMode || _isFutureFrame);
+        _futureMode = next;
+        _isPlaying = true;
+        if (_radarMod is not null) await _radarMod.InvokeVoidAsync("setFutureMode", next);
+    }
+
     private async Task SetLayerAsync(string mode)
     {
         _layerMode = mode;
+        _showLayersMenu = false;
         if (_radarMod is not null) await _radarMod.InvokeVoidAsync("setLayerMode", mode);
     }
 
-    private async Task ToggleSbwAsync()
+    private async Task SetMapStyleAsync(string style)
     {
-        _showSbw = !_showSbw;
-        if (_radarMod is not null) await _radarMod.InvokeVoidAsync("setOverlayVisibility", _showSbw, _showLsr);
+        _mapStyle = style;
+        if (_radarMod is not null) await _radarMod.InvokeVoidAsync("setMapStyle", style);
     }
 
-    private async Task ToggleLsrAsync()
+    private void OpenWindMap()
     {
-        _showLsr = !_showLsr;
-        if (_radarMod is not null) await _radarMod.InvokeVoidAsync("setOverlayVisibility", _showSbw, _showLsr);
+        _showLayersMenu = false;
+        _showWindyModal = true;
+    }
+
+    private async Task OnToggleSbwChanged(ChangeEventArgs e)
+    {
+        _showSbw = e.Value is bool b && b;
+        if (_radarMod is not null) await _radarMod.InvokeVoidAsync("setOverlayVisibility", _showSbw, _showLsr, _showSpc);
+    }
+
+    private async Task OnToggleLsrChanged(ChangeEventArgs e)
+    {
+        _showLsr = e.Value is bool b && b;
+        if (_radarMod is not null) await _radarMod.InvokeVoidAsync("setOverlayVisibility", _showSbw, _showLsr, _showSpc);
+    }
+
+    private async Task OnToggleSpcChanged(ChangeEventArgs e)
+    {
+        _showSpc = e.Value is bool b && b;
+        if (_radarMod is not null) await _radarMod.InvokeVoidAsync("setOverlayVisibility", _showSbw, _showLsr, _showSpc);
+    }
+
+    private async Task ZoomInAsync()
+    {
+        if (_radarMod is not null) await _radarMod.InvokeVoidAsync("zoomIn");
+    }
+
+    private async Task ZoomOutAsync()
+    {
+        if (_radarMod is not null) await _radarMod.InvokeVoidAsync("zoomOut");
     }
 
     private async Task TogglePlayAsync()
@@ -457,7 +1124,6 @@
         if (int.TryParse(e.Value?.ToString(), out int idx))
         {
             _frameIdx = idx;
-            _frameMinsAgo = (11 - idx) * 5;
             _isPlaying = false;
             if (_radarMod is not null)
             {
@@ -469,6 +1135,7 @@
 
     private void ToggleSheetPeek()
     {
+        _showLayersMenu = false;
         _sheetState = _sheetState == "peek" ? "half" : "peek";
     }
 
@@ -494,14 +1161,17 @@
         }
         else if (deltaY < -36)
         {
+            _showLayersMenu = false;
             _sheetState = _sheetState == "peek" ? "half" : "full";
         }
     }
 
     private void SelectTab(string tab)
     {
+        _showLayersMenu = false;
         _activeTab = tab;
         if (_sheetState == "peek") _sheetState = "half";
+        _ = JS.InvokeVoidAsync("wazResetScroll", _sheetBodyRef);
     }
 
     private async Task UsePhoneGpsAsync()
@@ -510,7 +1180,11 @@
         var res = await _geoMod.InvokeAsync<GeoResult>("getCurrentPosition");
         if (res.Ok)
         {
-            await OnLocationPickedAsync((res.Lat, res.Lon, "My Phone GPS", $"{res.Lat:F3}, {res.Lon:F3}"));
+            await OnLocationPickedAsync((res.Lat, res.Lon, "My Location", $"{res.Lat:F3}, {res.Lon:F3}"));
+        }
+        else if (_radarMod is not null)
+        {
+            await _radarMod.InvokeVoidAsync("recenter");
         }
     }
 
@@ -518,11 +1192,13 @@
     {
         _droppedPinLat = null;
         _droppedPinLon = null;
+        _lastMapLat = loc.Lat;
+        _lastMapLon = loc.Lon;
         await AppState.SetLocationAsync(loc.Lat, loc.Lon, loc.Label, loc.SubLabel);
         _nearestNexrad = FieldIntelCalculator.GetNearestNexrad(loc.Lat, loc.Lon);
         if (_radarMod is not null)
         {
-            await _radarMod.InvokeVoidAsync("flyToLocation", loc.Lat, loc.Lon, _nearestNexrad.Code);
+            await _radarMod.InvokeVoidAsync("flyToLocation", loc.Lat, loc.Lon);
         }
     }
 
@@ -538,38 +1214,66 @@
     private async Task TogglePushAsync()
     {
         if (_pushMod is null) return;
-        if (_pushSubscribed)
+        try
         {
-            var r = await _pushMod.InvokeAsync<PushOpResult>("unsubscribePush");
-            _pushSubscribed = false;
-            _pushMsg = r.Message;
+            if (_pushSubscribed)
+            {
+                var r = await _pushMod.InvokeAsync<PushOpResult>("unsubscribePush");
+                _pushSubscribed = false;
+                _pushMsg = r.Message;
+            }
+            else
+            {
+                var r = await _pushMod.InvokeAsync<PushOpResult>("subscribePush", _prefWeather, _prefRiver, _prefAqi);
+                _pushSubscribed = r.Ok;
+                _pushMsg = r.Message;
+            }
         }
-        else
+        catch
         {
-            var r = await _pushMod.InvokeAsync<PushOpResult>("subscribePush", _prefWeather, _prefRiver, _prefAqi);
-            _pushSubscribed = r.Ok;
-            _pushMsg = r.Message;
+            _pushSubscribed = false;
+            _pushMsg = "Push alerts aren't available in this browser or device.";
         }
     }
 
     private async Task ShareFieldCardAsync()
     {
         if (_cardMod is null) return;
-        var cur = AppState.Bundle?.Weather?.Current;
+        var disp = FieldIntelCalculator.ResolveDisplayConditions(AppState.Bundle);
         var usgs = AppState.Bundle?.Usgs;
         var trades = FieldIntelCalculator.ComputeTradeWindows(AppState.Bundle);
         var lake = FieldIntelCalculator.ComputeLakeIntel(AppState.Bundle);
+        var consensus = FieldIntelCalculator.ComputeModelConsensus(AppState.Bundle);
 
         await _cardMod.InvokeVoidAsync("shareFieldCard", new
         {
             location = AppState.ActiveLabel,
-            temp = cur is not null ? FieldIntelCalculator.FormatTemp(cur.Temperature2m, AppState.TempUnits) : "--°",
+            temp = disp.HasData ? FieldIntelCalculator.FormatTemp(disp.TempF, AppState.TempUnits) : "--°",
+            sensorBadge = disp.SensorBadge ?? "Live Edge Telemetry",
+            confidenceBadge = consensus.FirstOrDefault() is { } c ? $"4-Model Truth: {c.ShortBadge}" : "4-Model Verified",
             rainHeadline = AppState.RainVector.Headline,
-            cfs = usgs?.CurrentCfs is int c ? $"{c:N0} CFS" : "-- CFS",
+            cfs = usgs?.CurrentCfs is int cf ? $"{cf:N0} CFS" : "-- CFS",
             riverStatus = lake.RiverStatus,
             workSummary = trades.FirstOrDefault() is { } t ? $"{t.Title.Split(' ')[0]}: {t.Status}" : "CHECK",
             lakeSummary = $"{lake.ChopFeet} ft · Bite {lake.BiteScore}/10"
         });
+    }
+
+    private static string FormatIssuedTime(string? iso)
+    {
+        if (string.IsNullOrWhiteSpace(iso)) return "Latest";
+        if (DateTimeOffset.TryParse(iso, out var dto))
+        {
+            return dto.ToLocalTime().ToString("h:mm tt");
+        }
+        return "Latest";
+    }
+
+    private static string FormatModelPrecip(double precipIn, double snowIn)
+    {
+        if (snowIn >= 0.1) return $"❄️ {snowIn:0.1}\"";
+        if (precipIn >= 0.01) return $"🌧️ {precipIn:0.00}\"";
+        return "Dry";
     }
 
     private static string BuildSparklinePoints(List<UsgsPoint> pts)
@@ -589,6 +1293,8 @@
     public async ValueTask DisposeAsync()
     {
         AppState.OnChange -= HandleStateChanged;
+        _undoCts?.Cancel();
+        _undoCts?.Dispose();
         if (_radarMod is not null)
         {
             try { await _radarMod.InvokeVoidAsync("disposeMap"); } catch { }
@@ -600,7 +1306,16 @@
         _dotNetRef?.Dispose();
     }
 
-    private sealed class GeoResult { public bool Ok { get; set; } public double Lat { get; set; } public double Lon { get; set; } public string? Error { get; set; } }
+    private sealed class GeoResult
+    {
+        public bool Ok { get; set; }
+        public double Lat { get; set; }
+        public double Lon { get; set; }
+        public double? Heading { get; set; }
+        public string? HeadingLabel { get; set; }
+        public double? SpeedMph { get; set; }
+        public string? Error { get; set; }
+    }
     private sealed class PushStatusResult { public bool Supported { get; set; } public bool Subscribed { get; set; } public string? Message { get; set; } }
     private sealed class PushOpResult { public bool Ok { get; set; } public string? Message { get; set; } }
 }
