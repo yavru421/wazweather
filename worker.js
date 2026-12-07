@@ -3,7 +3,7 @@
 // Account Lockout + D1 IP Rate Limiting, CSRF Origin Enforcement, Auth Audit Log, Secured /api/admin/* API, Idempotent Cron
 
 const WORKER_VERSION = "v7.3-calm-radar";
-const APP_BUILD_VERSION = "20261207-164500";
+const APP_BUILD_VERSION = "20261207-170600";
 const BUNDLE_SCHEMA_VER = "v7";
 const BUNDLE_FRESH_MS = 3 * 60 * 1000;        // 3 min fresh window
 const BUNDLE_STALE_MAX_MS = 6 * 60 * 60 * 1000; // 6 hour stale-while-revalidate ceiling

@@ -1,6 +1,6 @@
 // sw.js — WaZWeather v6 Service Worker (Offline Shell + Forced Updates + Web Push)
 
-const APP_BUILD_VERSION = "20261207-164500";
+const APP_BUILD_VERSION = "20261207-170600";
 const CACHE_NAME = "wazweather-" + APP_BUILD_VERSION;
 const SHELL_ASSETS = ["/", "/index.html", "/manifest.webmanifest", "/css/waz.css", "/icon-192.png"];
 
