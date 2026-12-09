@@ -2,8 +2,8 @@
 // Features: Edge-Cached Telemetry Bundle, Dedicated Secrets (Zero Fallbacks), PBKDF2 + Server-Side Revocable Sessions,
 // Account Lockout + D1 IP Rate Limiting, CSRF Origin Enforcement, Auth Audit Log, Secured /api/admin/* API, Idempotent Cron
 
-const WORKER_VERSION = "v7.3-calm-radar";
-const APP_BUILD_VERSION = "20261207-170600";
+const WORKER_VERSION = "v7.4-wisdot-roads";
+const APP_BUILD_VERSION = "20261209-153000";
 const BUNDLE_SCHEMA_VER = "v7";
 const BUNDLE_FRESH_MS = 3 * 60 * 1000;        // 3 min fresh window
 const BUNDLE_STALE_MAX_MS = 6 * 60 * 60 * 1000; // 6 hour stale-while-revalidate ceiling
@@ -1603,6 +1603,7 @@ async function handleAdminRoute(request, env, ctx, url, path) {
             ipSalt: hasSecret(env, "IP_SALT"),
             vapidPublic: hasSecret(env, "VAPID_PUBLIC_KEY"),
             vapidPrivate: hasSecret(env, "VAPID_PRIVATE_KEY"),
+            wis511ApiKey: hasSecret(env, "WIS511_API_KEY"),
           },
         },
         counts: {
@@ -2785,6 +2786,242 @@ async function handleWidgetRequest(request, env, ctx, lat, lon) {
   );
 }
 
+// ─── WisDOT 511WI Winter Roads, Closures & Contextual Nearest-Cam (/api/roads) ──
+
+const WIS511_BASE = "https://511wi.gov/api/v2/get";
+const WIS511_ROADS_TTL_SEC = 300;   // 5 min edge cache (max 0.4 req/min = 4% of 511WI quota)
+const WIS511_CAMS_TTL_SEC = 86400;  // 24h edge cache (1 req/day; poles don't move)
+const WIS511_CAM_MATCH_MAX_MI = 6.0;
+
+function decodeEncodedPolyline(encoded) {
+  if (typeof encoded !== "string" || encoded.length === 0) return [];
+  const coords = [];
+  let index = 0;
+  let lat = 0;
+  let lng = 0;
+  const len = encoded.length;
+  while (index < len) {
+    let b;
+    let shift = 0;
+    let result = 0;
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20 && index < len);
+    lat += (result & 1) ? ~(result >> 1) : (result >> 1);
+
+    shift = 0;
+    result = 0;
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20 && index < len);
+    lng += (result & 1) ? ~(result >> 1) : (result >> 1);
+
+    coords.push([Number((lng * 1e-5).toFixed(5)), Number((lat * 1e-5).toFixed(5))]);
+  }
+  return coords;
+}
+
+function classifyWinterRoadTier(condStr) {
+  const s = String(condStr || "").toLowerCase();
+  if (s.includes("impassable") || s.includes("not advised") || s.includes("closed")) return "severe";
+  if (s.includes("ice") || s.includes("completely") || s.includes("snow covered")) return "heavy";
+  return "moderate";
+}
+
+function findNearestCamera(cameras, lat, lon, maxMiles = WIS511_CAM_MATCH_MAX_MI) {
+  if (!Array.isArray(cameras) || cameras.length === 0 || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  let best = null;
+  let bestDist = maxMiles;
+  for (let i = 0; i < cameras.length; i++) {
+    const c = cameras[i];
+    if (Math.abs(c.lat - lat) > 0.12 || Math.abs(c.lon - lon) > 0.16) continue;
+    const d = haversineMiles(lat, lon, c.lat, c.lon);
+    if (d < bestDist) {
+      bestDist = d;
+      best = c;
+    }
+  }
+  if (!best) return null;
+  return {
+    loc: best.loc,
+    img: best.img,
+    hls: best.hls || null,
+    distMi: Number(bestDist.toFixed(1)),
+  };
+}
+
+async function getWis511CameraIndex(env, apiKey) {
+  const cache = caches.default;
+  const cacheKey = new Request("https://wazweather-cache.internal/wis511/cameras/v1");
+  const cached = await cache.match(cacheKey).catch(() => null);
+  if (cached) {
+    try {
+      return await cached.json();
+    } catch {}
+  }
+
+  try {
+    const res = await fetch(`${WIS511_BASE}/cameras?key=${encodeURIComponent(apiKey)}&format=json`, {
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      headers: { Accept: "application/json", "User-Agent": "WaZWeather/7.4 (wazweather.dondlingergc.com)" },
+    });
+    if (!res.ok) return [];
+    const raw = await res.json();
+    if (!Array.isArray(raw)) return [];
+    const compact = [];
+    for (const cam of raw) {
+      const lat = Number(cam?.Latitude);
+      const lon = Number(cam?.Longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+      const views = Array.isArray(cam?.Views) ? cam.Views : [];
+      const activeView = views.find((v) => v?.Status === "Enabled" && v?.Url) || views[0];
+      if (!activeView?.Url) continue;
+      compact.push({
+        loc: truncate(cam?.Location || cam?.Roadway || "WisDOT Camera", 90),
+        lat: Number(lat.toFixed(5)),
+        lon: Number(lon.toFixed(5)),
+        img: activeView.Url,
+        hls: activeView.VideoUrl || null,
+      });
+    }
+    const resp = new Response(JSON.stringify(compact), {
+      headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${WIS511_CAMS_TTL_SEC}` },
+    });
+    await cache.put(cacheKey, resp).catch(() => {});
+    return compact;
+  } catch {
+    return [];
+  }
+}
+
+async function handleWis511RoadsRequest(request, env, ctx) {
+  if (!hasSecret(env, "WIS511_API_KEY")) {
+    return jsonResponse(
+      {
+        enabled: false,
+        updatedAt: new Date().toISOString(),
+        counts: { winterSegments: 0, closures: 0, incidents: 0, camerasIndexed: 0 },
+        roads: { type: "FeatureCollection", features: [] },
+        incidents: { type: "FeatureCollection", features: [] },
+      },
+      200,
+      { "Cache-Control": "public, max-age=60" }
+    );
+  }
+
+  const cache = caches.default;
+  const cacheKey = new Request("https://wazweather-cache.internal/wis511/roads/v1");
+  const cached = await cache.match(cacheKey).catch(() => null);
+  if (cached) {
+    const hitHeaders = new Headers(cached.headers);
+    hitHeaders.set("X-Waz-Cache", "HIT");
+    return new Response(cached.body, { status: cached.status, headers: hitHeaders });
+  }
+
+  const apiKey = requireSecret(env, "WIS511_API_KEY");
+  const reqHeaders = { Accept: "application/json", "User-Agent": "WaZWeather/7.4 (wazweather.dondlingergc.com)" };
+
+  const [winterRes, eventsRes, cameras] = await Promise.all([
+    fetch(`${WIS511_BASE}/winterroads?key=${encodeURIComponent(apiKey)}&format=json`, {
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      headers: reqHeaders,
+    }).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+    fetch(`${WIS511_BASE}/event?key=${encodeURIComponent(apiKey)}&format=json`, {
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      headers: reqHeaders,
+    }).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+    getWis511CameraIndex(env, apiKey),
+  ]);
+
+  const roadFeatures = [];
+  if (Array.isArray(winterRes)) {
+    for (const seg of winterRes) {
+      const cond = String(seg?.["Overall Condition"] || "").trim();
+      if (!cond || cond.toLowerCase() === "normal") continue;
+      const coords = decodeEncodedPolyline(seg?.EncodedPolyline);
+      if (coords.length < 2) continue;
+      const mid = coords[Math.floor(coords.length / 2)];
+      const cam = findNearestCamera(cameras, mid[1], mid[0]);
+      roadFeatures.push({
+        type: "Feature",
+        geometry: { type: "LineString", coordinates: coords },
+        properties: {
+          id: seg?.Id ?? null,
+          road: truncate(seg?.RoadwayName || "Highway", 40),
+          area: truncate(seg?.AreaName || "", 40),
+          cond: truncate(cond, 60),
+          tier: classifyWinterRoadTier(cond),
+          desc: truncate(seg?.LocationDescription || "", 140),
+          updated: Number.isFinite(Number(seg?.LastUpdated)) ? Number(seg.LastUpdated) : null,
+          camLoc: cam?.loc || null,
+          camImg: cam?.img || null,
+          camHls: cam?.hls || null,
+          camDistMi: cam?.distMi ?? null,
+        },
+      });
+    }
+  }
+
+  const incidentFeatures = [];
+  let closuresCount = 0;
+  let incidentsCount = 0;
+  if (Array.isArray(eventsRes)) {
+    for (const ev of eventsRes) {
+      const eType = String(ev?.EventType || "");
+      const isIncident = eType === "accidentsAndIncidents";
+      const isClosure = ev?.IsFullClosure === true || eType === "closures";
+      if (!isIncident && !isClosure) continue;
+      const lat = Number(ev?.Latitude);
+      const lon = Number(ev?.Longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+      if (isIncident) incidentsCount++;
+      else closuresCount++;
+      const cam = findNearestCamera(cameras, lat, lon);
+      incidentFeatures.push({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [Number(lon.toFixed(5)), Number(lat.toFixed(5))] },
+        properties: {
+          id: ev?.ID ?? null,
+          kind: isIncident ? "incident" : "closure",
+          subType: truncate(ev?.EventSubType || (isIncident ? "Incident" : "Closure"), 50),
+          road: truncate(ev?.RoadwayName || "Roadway", 40),
+          dir: truncate(ev?.DirectionOfTravel || "", 12),
+          desc: truncate(ev?.Description || "", 220),
+          fullClosure: Boolean(ev?.IsFullClosure),
+          camLoc: cam?.loc || null,
+          camImg: cam?.img || null,
+          camHls: cam?.hls || null,
+          camDistMi: cam?.distMi ?? null,
+        },
+      });
+    }
+  }
+
+  const payload = {
+    enabled: true,
+    updatedAt: new Date().toISOString(),
+    counts: {
+      winterSegments: roadFeatures.length,
+      closures: closuresCount,
+      incidents: incidentsCount,
+      camerasIndexed: cameras.length,
+    },
+    roads: { type: "FeatureCollection", features: roadFeatures },
+    incidents: { type: "FeatureCollection", features: incidentFeatures },
+  };
+
+  const resp = jsonResponse(payload, 200, {
+    "Cache-Control": `public, max-age=${WIS511_ROADS_TTL_SEC}, stale-while-revalidate=600`,
+    "X-Waz-Cache": "MISS",
+  });
+  ctx.waitUntil(cache.put(cacheKey, resp.clone()).catch(() => {}));
+  return resp;
+}
+
 // ─── Main Worker Fetch & Scheduled Entrypoints ──────────────────────────────
 
 export default {
@@ -2900,6 +3137,11 @@ export default {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ...parsed.data, ipHash }),
         });
+      }
+
+      // 1b. Edge-Cached WisDOT 511WI Winter Roads, Closures & Contextual Nearest-Cam
+      if (path === "/api/roads" && request.method === "GET") {
+        return handleWis511RoadsRequest(request, env, ctx);
       }
 
       // 1. Unified Edge-Cached Telemetry Bundle

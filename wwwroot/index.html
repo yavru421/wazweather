@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>WaZWeather · Lake Wazeecha & Wood County Radar</title>
   <meta name="description" content="Ad-free live radar, KISW airport sensors, Wisconsin River flow, NWS takes, and local road & ice spotter pins for Lake Wazeecha and Wood County, WI." />
   <meta property="og:type" content="website" />
@@ -23,11 +23,13 @@
   <link rel="apple-touch-icon" href="icon-192.png" />
   <link rel="icon" type="image/png" href="favicon.png?v=2" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="WaZWeather" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#070b14" />
-  <meta name="waz-build" content="20261207-170600" />
+  <meta name="waz-build" content="20261209-153000" />
   <link href="lib/maplibre/maplibre-gl.css" rel="stylesheet" />
-  <link href="css/waz.css" rel="stylesheet" />
+  <link href="css/waz.css?v=20261209-153000" rel="stylesheet" />
   <script type="importmap"></script>
 </head>
 <body>
@@ -196,6 +198,88 @@
         if (pill) pill.remove();
         sendTelemetry("pwa_installed_event");
       });
+
+      window.wazPwa = {
+        vibrate(ms) {
+          try {
+            if (navigator.vibrate) navigator.vibrate(ms || 12);
+          } catch {}
+        },
+        getPwaState() {
+          const isStandalone =
+            (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) ||
+            window.navigator.standalone === true;
+          const ua = navigator.userAgent || "";
+          const isIos =
+            /iPad|iPhone|iPod/.test(ua) ||
+            (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+          const isIosChrome = isIos && /CriOS/i.test(ua);
+          const isInAppBrowser = /FBAN|FBAV|Instagram|Line\/|Twitter|Snapchat|MicroMessenger|Musical_ly|BytedanceWebview/i.test(ua);
+          let isDismissed = false;
+          try {
+            isDismissed = localStorage.getItem("waz_install_dismissed") === "1";
+          } catch {}
+          return {
+            isStandalone,
+            isIos,
+            isIosChrome,
+            isInAppBrowser,
+            canPromptInstall: deferredInstallPrompt !== null,
+            isDismissed
+          };
+        },
+        async promptInstall() {
+          if (deferredInstallPrompt) {
+            try {
+              deferredInstallPrompt.prompt();
+              const choice = await deferredInstallPrompt.userChoice;
+              sendTelemetry("pwa_install_prompt", { endpoint: "/install/" + (choice?.outcome || "unknown") });
+              deferredInstallPrompt = null;
+              const pill = document.getElementById("waz-install-pill");
+              if (pill) pill.remove();
+              return choice && choice.outcome === "accepted" ? "accepted" : "dismissed";
+            } catch {
+              return "dismissed";
+            }
+          }
+          const state = window.wazPwa.getPwaState();
+          return state.isIos ? "ios-guide" : "manual-guide";
+        },
+        dismissInstallBanner() {
+          try {
+            localStorage.setItem("waz_install_dismissed", "1");
+          } catch {}
+          const pill = document.getElementById("waz-install-pill");
+          if (pill) pill.remove();
+        },
+        async shareApp(url, title, text) {
+          const shareUrl = url || window.location.origin;
+          const shareTitle = title || "WaZWeather · Lake Wazeecha & Wood County Radar";
+          const shareText = text || "Fast, ad-free local radar, KISW airport sensors & road/ice spotter pins. Open in Safari/Chrome and tap Add to Home Screen:";
+          if (navigator.share) {
+            try {
+              await navigator.share({
+                title: shareTitle,
+                text: shareText,
+                url: shareUrl
+              });
+              sendTelemetry("pwa_share_app", { endpoint: "/share/native" });
+              return "shared";
+            } catch (err) {
+              if (err && err.name === "AbortError") {
+                return "cancelled";
+              }
+            }
+          }
+          try {
+            await navigator.clipboard.writeText(shareUrl);
+            sendTelemetry("pwa_share_app", { endpoint: "/share/copied" });
+            return "copied";
+          } catch {
+            return "failed";
+          }
+        }
+      };
 
       window.addEventListener("load", () => {
         try {

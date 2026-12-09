@@ -20,7 +20,7 @@
             <button class="icon-pill account-pill" @onclick="OpenAccountModal" title="@(AppState.CurrentUser is not null ? $"Account ({AppState.CurrentUser.DisplayName})" : "Sign in or create account")">
                 👤 @(AppState.CurrentUser is not null ? AppState.CurrentUser.DisplayName : "Sign In")
             </button>
-            <button class="icon-pill accent" @onclick="ShareFieldCardAsync" title="Share weather snapshot">Share</button>
+            <button class="icon-pill accent" @onclick="ShareAppAsync" title="Share WaZWeather install link">↗ Share</button>
         </div>
     </div>
 
@@ -167,6 +167,13 @@
                         <span>Severe Storm Risk</span>
                     </span>
                     <input type="checkbox" checked="@_showSpc" @onchange="OnToggleSpcChanged" />
+                </label>
+                <label class="toggle-row">
+                    <span class="toggle-text">
+                        <span class="dot-swatch roads"></span>
+                        <span>WisDOT Winter Roads@(_wisRoadCount > 0 ? $" ({_wisRoadCount})" : "")</span>
+                    </span>
+                    <input type="checkbox" checked="@_showRoads" @onchange="OnToggleRoadsChanged" />
                 </label>
                 <label class="toggle-row">
                     <span class="toggle-text">
@@ -372,6 +379,21 @@
         <div class="sheet-body" @ref="_sheetBodyRef">
             @if (_activeTab == "now")
             {
+                <!-- 0. Install App Banner (Hidden once installed to Home Screen or dismissed) -->
+                @if (!_pwaState.IsStandalone && !_pwaState.IsDismissed)
+                {
+                    <div class="install-banner">
+                        <div style="min-width:0;flex:1;">
+                            <div style="font-size:0.84rem;font-weight:800;color:#fff;">Add WaZWeather to Home Screen</div>
+                            <div style="font-size:0.72rem;color:#94a3b8;margin-top:2px;">Full-screen radar icon · instant updates · no App Store needed</div>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                            <button class="btn-secondary" style="background:#0ea5e9;color:#04101c;border-color:transparent;font-weight:800;" @onclick="TriggerInstallAsync">Install</button>
+                            <button class="install-dismiss" @onclick="DismissInstallBannerAsync" aria-label="Dismiss install banner">✕</button>
+                        </div>
+                    </div>
+                }
+
                 <!-- 1. Active Weather Alerts (Only shown when active) -->
                 @if (AppState.Bundle?.Alerts is { Count: > 0 } alerts)
                 {
@@ -603,6 +625,18 @@
                         <div class="intel-desc" style="text-align:center;color:#94a3b8;">@_pushMsg</div>
                     }
                 </div>
+
+                <div class="intel-card">
+                    <div class="intel-hdr">
+                        <span class="intel-title">↗ Share WaZWeather</span>
+                        <span class="badge badge-sky">Ad-Free PWA</span>
+                    </div>
+                    <div class="intel-desc" style="margin-bottom:10px;">Send the install link to friends or export a live weather snapshot image.</div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                        <button class="btn-primary" style="flex:1;" @onclick="ShareAppAsync">↗ Share App Link</button>
+                        <button class="btn-secondary" @onclick="ShareFieldCardAsync">📸 Weather Card</button>
+                    </div>
+                </div>
             }
         </div>
     </div>
@@ -633,6 +667,102 @@
             </div>
         </div>
     }
+
+    <!-- Adaptive Spotlight Install Wizard (Only opens on user tap) -->
+    @if (_showInstallGuide)
+    {
+        var wizardPos = _pwaState.IsInAppBrowser
+            ? "center"
+            : _pwaState.IsIosChrome
+                ? "top"
+                : _pwaState.IsIos
+                    ? "bottom"
+                    : "center";
+        <div class="spotlight-backdrop @wizardPos" @onclick="() => _showInstallGuide = false">
+            <div class="spotlight-wrap @wizardPos" @onclick:stopPropagation="true">
+                @if (wizardPos == "top")
+                {
+                    <div class="spotlight-arrow-up" aria-hidden="true">
+                        <span class="spotlight-arrow-badge">Tap Share ↑ above</span>
+                    </div>
+                }
+
+                <div class="spotlight-card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                        <span style="font-size:0.72rem;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;color:#38bdf8;">
+                            @(_pwaState.IsInAppBrowser ? "Switch to Safari" : "Install WaZWeather · 2 Taps")
+                        </span>
+                        <button class="install-dismiss" @onclick="() => _showInstallGuide = false" aria-label="Close">✕</button>
+                    </div>
+
+                    @if (_pwaState.IsInAppBrowser)
+                    {
+                        <div style="font-size:1rem;font-weight:800;line-height:1.25;color:#fff;">Open in Safari to Install</div>
+                        <div style="font-size:0.82rem;color:#94a3b8;line-height:1.45;">
+                            This app's built-in browser hides <strong>Add to Home Screen</strong>. Tap <strong>⋯</strong> or <strong>Open in Safari</strong>, or copy the link below and paste it in Safari.
+                        </div>
+                        <div class="spotlight-actions">
+                            <button class="btn-primary" style="flex:1;" @onclick="ShareAppAsync">Copy / Share Link</button>
+                            <button class="btn-secondary" @onclick="() => _showInstallGuide = false">Close</button>
+                        </div>
+                    }
+                    else if (_pwaState.IsIos)
+                    {
+                        <div class="install-steps">
+                            <div class="install-step">
+                                <span class="step-num">1</span>
+                                <span>
+                                    Tap the
+                                    <span class="ios-chip">
+                                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
+                                        Share
+                                    </span>
+                                    button @(_pwaState.IsIosChrome ? "in the top-right address bar" : "at the bottom of Safari").
+                                </span>
+                            </div>
+                            <div class="install-step">
+                                <span class="step-num">2</span>
+                                <span>
+                                    Scroll down and tap
+                                    <span class="ios-chip">
+                                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+                                        Add to Home Screen
+                                    </span>
+                                    then <strong>Add</strong>.
+                                </span>
+                            </div>
+                        </div>
+                        <div class="spotlight-actions">
+                            <button class="btn-primary" style="flex:1;" @onclick="ShareAppAsync">↗ Send to Friend</button>
+                            <button class="btn-secondary" @onclick="() => _showInstallGuide = false">Done</button>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="install-steps">
+                            <div class="install-step"><span class="step-num">1</span><span>Tap your browser menu (<strong>⋮</strong> or <strong>Share</strong>).</span></div>
+                            <div class="install-step"><span class="step-num">2</span><span>Tap <strong>Install app</strong> or <strong>Add to Home Screen</strong>.</span></div>
+                        </div>
+                        <div class="spotlight-actions">
+                            <button class="btn-primary" style="flex:1;" @onclick="ShareAppAsync">↗ Send to Friend</button>
+                            <button class="btn-secondary" @onclick="() => _showInstallGuide = false">Got It</button>
+                        </div>
+                    }
+                </div>
+
+                @if (wizardPos == "bottom")
+                {
+                    <div class="spotlight-arrow-down" aria-hidden="true">
+                        <span class="spotlight-arrow-badge">Tap Share right below</span>
+                        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="#38bdf8" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
+                            <line x1="12" y1="4" x2="12" y2="19" />
+                            <polyline points="6 13 12 19 18 13" />
+                        </svg>
+                    </div>
+                }
+            </div>
+        </div>
+    }
 </div>
 
 @code {
@@ -653,6 +783,8 @@
     private bool _showSpc = false;
     private bool _showSpotters = true;
     private int _spotterCount = 0;
+    private bool _showRoads = true;
+    private int _wisRoadCount = 0;
     private bool _showReportSheet = false;
     private bool _pickModeArmed = false;
     private bool _reportBusy = false;
@@ -676,6 +808,8 @@
     private bool _showLocModal;
     private bool _focusAccount;
     private bool _showWindyModal;
+    private bool _showInstallGuide;
+    private PwaStateDto _pwaState = new();
     private double? _droppedPinLat;
     private double? _droppedPinLon;
     private double _lastMapLat;
@@ -721,6 +855,7 @@
         _nearestNexrad = FieldIntelCalculator.GetNearestNexrad(AppState.ActiveLat, AppState.ActiveLon);
         var activeStyle = await _radarMod.InvokeAsync<string>("initMap", "waz-radar-map", AppState.ActiveLat, AppState.ActiveLon, _nearestNexrad.Code, _dotNetRef);
         if (!string.IsNullOrEmpty(activeStyle)) _mapStyle = activeStyle;
+        try { _showRoads = await _radarMod.InvokeAsync<bool>("getRoadsVisible"); } catch { }
 
         var prevLat = AppState.ActiveLat;
         var prevLon = AppState.ActiveLon;
@@ -741,6 +876,7 @@
         }
 
         await RefreshPushStatusAsync();
+        await RefreshPwaStateAsync();
         await CheckQuickLinkReportAsync();
         StateHasChanged();
     }
@@ -836,6 +972,13 @@
     }
 
     [JSInvokable]
+    public void OnWisRoadsUpdated(int count)
+    {
+        _wisRoadCount = Math.Max(0, count);
+        StateHasChanged();
+    }
+
+    [JSInvokable]
     public async Task OnSpotterMapPicked(string category, double lat, double lon)
     {
         _spotterPickCategory = null;
@@ -859,6 +1002,12 @@
     {
         _showSpotters = e.Value is bool b && b;
         if (_radarMod is not null) await _radarMod.InvokeVoidAsync("setSpotterVisible", _showSpotters);
+    }
+
+    private async Task OnToggleRoadsChanged(ChangeEventArgs e)
+    {
+        _showRoads = e.Value is bool b && b;
+        if (_radarMod is not null) await _radarMod.InvokeVoidAsync("setRoadsVisible", _showRoads);
     }
 
     private async Task CheckQuickLinkReportAsync()
@@ -1236,6 +1385,88 @@
         }
     }
 
+    private async Task ShareAppAsync()
+    {
+        try { await JS.InvokeVoidAsync("wazPwa.vibrate", 10); } catch { }
+        var shareUrl = Nav.BaseUri.TrimEnd('/');
+        try
+        {
+            var res = await JS.InvokeAsync<string>(
+                "wazPwa.shareApp",
+                shareUrl,
+                "WaZWeather · Lake Wazeecha & Wood County Radar",
+                "Fast, ad-free local radar, KISW airport sensors & road/ice spotter pins. Open in Safari/Chrome and tap Add to Home Screen:"
+            );
+            if (res == "shared") await ShowPwaToastAsync("Shared WaZWeather install link!");
+            else if (res == "copied") await ShowPwaToastAsync("Install link copied — send it to a friend!");
+            else if (res == "failed") await ShowPwaToastAsync("Could not share or copy link", isError: true);
+        }
+        catch
+        {
+            await ShowPwaToastAsync("Could not open share sheet", isError: true);
+        }
+    }
+
+    private async Task RefreshPwaStateAsync()
+    {
+        try
+        {
+            _pwaState = await JS.InvokeAsync<PwaStateDto>("wazPwa.getPwaState");
+        }
+        catch { }
+    }
+
+    private async Task TriggerInstallAsync()
+    {
+        try { await JS.InvokeVoidAsync("wazPwa.vibrate", 10); } catch { }
+        try
+        {
+            var outcome = await JS.InvokeAsync<string>("wazPwa.promptInstall");
+            if (outcome == "accepted")
+            {
+                _pwaState.IsStandalone = true;
+                await ShowPwaToastAsync("WaZWeather installed to Home Screen!");
+            }
+            else if (outcome == "ios-guide" || outcome == "manual-guide")
+            {
+                _showInstallGuide = true;
+            }
+        }
+        catch
+        {
+            _showInstallGuide = true;
+        }
+    }
+
+    private async Task DismissInstallBannerAsync()
+    {
+        _pwaState.IsDismissed = true;
+        try { await JS.InvokeVoidAsync("wazPwa.dismissInstallBanner"); } catch { }
+    }
+
+    private async Task ShowPwaToastAsync(string msg, bool isError = false)
+    {
+        _undoCts?.Cancel();
+        _undoReportId = null;
+        _undoSecondsLeft = 0;
+        _spotterToastMsg = msg;
+        _spotterToastIsError = isError;
+        StateHasChanged();
+
+        var cts = new CancellationTokenSource();
+        _undoCts = cts;
+        try
+        {
+            await Task.Delay(3500, cts.Token);
+            if (!cts.IsCancellationRequested && _spotterToastMsg == msg)
+            {
+                _spotterToastMsg = null;
+                StateHasChanged();
+            }
+        }
+        catch (TaskCanceledException) { }
+    }
+
     private async Task ShareFieldCardAsync()
     {
         if (_cardMod is null) return;
@@ -1315,6 +1546,15 @@
         public string? HeadingLabel { get; set; }
         public double? SpeedMph { get; set; }
         public string? Error { get; set; }
+    }
+    private sealed class PwaStateDto
+    {
+        public bool IsStandalone { get; set; }
+        public bool IsIos { get; set; }
+        public bool IsIosChrome { get; set; }
+        public bool IsInAppBrowser { get; set; }
+        public bool CanPromptInstall { get; set; }
+        public bool IsDismissed { get; set; }
     }
     private sealed class PushStatusResult { public bool Supported { get; set; } public bool Subscribed { get; set; } public string? Message { get; set; } }
     private sealed class PushOpResult { public bool Ok { get; set; } public string? Message { get; set; } }
